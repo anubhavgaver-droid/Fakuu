@@ -126,7 +126,8 @@ async def search_pocketfm(query: str) -> dict | None:
 
     timeout = aiohttp.ClientTimeout(total=10)
     async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
-        story_url = await _find_show_url(session, q)
+        # user may paste a Pocket FM link directly
+        story_url = _first_show_url([q]) or await _find_show_url(session, q)
         if not story_url:
             log.warning("No Pocket FM show URL found for %r", q)
             return None
