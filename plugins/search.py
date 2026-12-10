@@ -1,4 +1,5 @@
 import logging
+import time
 
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
@@ -11,7 +12,8 @@ from database.mongo import (
     update_extra_episodes,
     story_key,
 )
-from utils.pocketfm import search_pocketfm, debug_search
+from utils.pocketfm import search_pocketfm, debug_search, LAST_DIAG
+from utils.chat import start_chat
 
 log = logging.getLogger("search")
 
@@ -19,7 +21,7 @@ WAITING_EXTRA_ADMIN = {}
 
 
 def build_story_caption(story: dict) -> str:
-    total = story.get("total_episodes", 0)
+    total = story.get("total_episodes") or "N/A"
     extra = story.get("extra_episodes", 0)
     desc = story.get("description", "")
     return (
@@ -30,16 +32,22 @@ def build_story_caption(story: dict) -> str:
     )
 
 
-def build_story_keyboard(story: dict, is_admin: bool = False) -> InlineKeyboardMarkup:
+def build_story_keyboard(story: dict, is_admin: bool = False, bot_username: str | None = None) -> InlineKeyboardMarkup:
     key = story.get("key") or story_key(story["title"])
-    rows = [[InlineKeyboardButton("Contact", callback_data=f"contact_story:{key}")]]
-    if is_admin:
-        rows.append([InlineKeyboardButton("Set Extra Episodes", callback_data=f"set_extra:{key}")])
+    if bot_username:  # group: open the bot's private chat
+        rows = [[InlineKeyboardButton("Contact", url=f"https://t.me/{bot_username}?start=contact_{key}")]]
+    else:
+        rows = [[InlineKeyboardButton("Contact", callback_data=f"contact_story:{key}")]]
+        if is_admin:
+            rows.append([InlineKeyboardButton("Set Extra Episodes", callback_data=f"set_extra:{key}")])
     return InlineKeyboardMarkup(rows)
 
 
 @Client.on_message(filters.private & filters.command("start"))
 async def start_cmd(client: Client, message: Message):
+    if len(message.command) > 1 and message.command[1].startswith("contact_"):
+        await start_chat(message, message.from_user.id, message.command[1][len("contact_"):])
+        return
     await message.reply_text(
         "Pocket FM स्टोरी का **नाम** टाइप करें। बोट स्टोरी डिटेल, फोटो, टोटल व एक्स्ट्रा एपिसोड और नीचे **Contact** बटन भेज देगा।"
     )
@@ -94,7 +102,10 @@ async def handle_text(client: Client, message: Message):
         if not story:
             fetched = await search_pocketfm(text)
             if not fetched:
-                await status.edit_text("इस नाम से Pocket FM पर कोई स्टोरी नहीं मिली। सही नाम लिखकर दोबारा कोशिश करें।")
+                msg = "इस नाम से Pocket FM पर स्टोरी नहीं मिली। पूरा सही नाम लिखें, या Pocket FM स्टोरी का लिंक भेज दें।"
+                if user_id == ADMIN and LAST_DIAG:
+                    msg += "\n\n[admin debug]\n" + "\n".join(LAST_DIAG[-14:])
+                await status.edit_text(msg)
                 return
             await save_story(fetched)
             story = fetched
@@ -107,23 +118,69 @@ async def handle_text(client: Client, message: Message):
         await message.reply_text("कुछ गड़बड़ हो गई। थोड़ी देर बाद दोबारा कोशिश करें।")
 
 
-async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: bool = False):
+_BOT_USERNAME = None
+
+
+async def _bot_username(client: Client) -> str:
+    global _BOT_USERNAME
+    if not _BOT_USERNAME:
+        _BOT_USERNAME = (await client.get_me()).username
+    return _BOT_USERNAME
+
+
+async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: bool = False, reply_to: Message | None = None):
     caption = build_story_caption(story)
-    keyboard = build_story_keyboard(story, is_admin=is_admin)
+    bot_username = await _bot_username(client) if reply_to is not None else None
+    keyboard = build_story_keyboard(story, is_admin=is_admin, bot_username=bot_username)
 
     if story.get("photo"):
         try:
-            await client.send_photo(
-                chat_id=chat_id,
-                photo=story["photo"],
-                caption=caption,
-                reply_markup=keyboard,
-            )
+            if reply_to is not None:
+                await reply_to.reply_photo(photo=story["photo"], caption=caption, reply_markup=keyboard)
+            else:
+                await client.send_photo(chat_id=chat_id, photo=story["photo"], caption=caption, reply_markup=keyboard)
             return
         except Exception:
             log.exception("send_photo failed, falling back to text")
 
-    await client.send_message(chat_id=chat_id, text=caption, reply_markup=keyboard)
+    if reply_to is not None:
+        await reply_to.reply_text(caption, reply_markup=keyboard)
+    else:
+        await client.send_message(chat_id=chat_id, text=caption, reply_markup=keyboard)
+
+
+# ---------- Group search ----------
+GROUP_COOLDOWN = 10  # seconds per user
+_LAST_GROUP_SEARCH: dict[int, float] = {}
+
+
+@Client.on_message(filters.group & filters.text & ~filters.command(["start", "end", "raw"]) & ~filters.bot)
+async def handle_group_text(client: Client, message: Message):
+    if not message.from_user:
+        return
+    text = (message.text or "").strip()
+    # ignore normal chit-chat: too short/long or multi-line
+    is_link = "pocketfm.com/show/" in text
+    if not is_link and (len(text) < 3 or len(text) > 60 or "\n" in text):
+        return
+
+    user_id = message.from_user.id
+    now = time.time()
+    if now - _LAST_GROUP_SEARCH.get(user_id, 0) < GROUP_COOLDOWN:
+        return
+    _LAST_GROUP_SEARCH[user_id] = now
+
+    log.info("Group search in %s from %s: %r", message.chat.id, user_id, text)
+    try:
+        story = await get_cached_story(text)
+        if not story:
+            story = await search_pocketfm(text)
+            if not story:
+                return  # stay silent in groups when nothing is found
+            await save_story(story)
+        await send_story_card(client, message.chat.id, story, reply_to=message)
+    except Exception:
+        log.exception("group search failed for %r", text)
 
 
 @Client.on_callback_query(filters.regex(r"^set_extra:"))

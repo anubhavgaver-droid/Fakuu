@@ -4,6 +4,7 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 
 from info import ADMIN
+from utils.chat import END_KB, start_chat
 from database.mongo import (
     set_chat_session,
     get_chat_session,
@@ -31,21 +32,12 @@ async def _relay_check(_, __, message: Message):
 
 relay_filter = filters.create(_relay_check)
 
-END_KB = InlineKeyboardMarkup([[InlineKeyboardButton("End Chat", callback_data="end_chat")]])
 
 
 @Client.on_callback_query(filters.regex(r"^contact_story:"))
 async def contact_btn_cb(client: Client, query: CallbackQuery):
-    user_id = query.from_user.id
     key = query.data.split(":", 1)[1]
-    story = await get_story_by_key(key)
-    story_title = story["title"] if story else "Pocket FM"
-    await set_chat_session(user_id, story_title)
-    await query.message.reply_text(
-        f"**{story_title}** के लिए चैट शुरू हो गई है। अब आप अपना मैसेज यहीं लिखें, सीधा एडमिन तक पहुँच जाएगा।\n\n"
-        "दूसरी स्टोरी खोजने के लिए **End Chat** दबाएँ या /end भेजें।",
-        reply_markup=END_KB,
-    )
+    await start_chat(query.message, query.from_user.id, key)
     await query.answer()
 
 
