@@ -20,7 +20,11 @@ HEADERS = {
 }
 
 # Pocket FM show pages look like https://pocketfm.com/show/<40-char-hex-id>
-SHOW_RE = re.compile(r"https?://(?:www\.)?pocketfm\.com/show/[A-Za-z0-9_-]+")
+# Real format: https://pocketfm.com/show/<slug>/<40-char-hex-id>  (slug optional in some links)
+SHOW_RE = re.compile(
+    r"(?:https?://(?:www\.)?pocketfm\.com)?/show/(?:([A-Za-z0-9_-]+)/)?([a-f0-9]{40})",
+    re.I,
+)
 
 
 def _clean_ddg_href(href: str) -> str:
@@ -47,20 +51,36 @@ def _clean_bing_href(href: str) -> str:
     return href
 
 
-def _first_show_url(hrefs) -> str | None:
-    for href in hrefs:
-        m = SHOW_RE.search(href)
-        if m:
-            return m.group(0)
-    return None
+def _normalize(text: str) -> str:
+    # JSON embedded in HTML often escapes slashes: \/show\/ or \u002Fshow\u002F
+    return text.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/")
+
+
+def _all_show_urls(texts) -> list[str]:
+    seen, out = set(), []
+    for t in texts:
+        for m in SHOW_RE.finditer(_normalize(t)):
+            slug, sid = m.group(1), m.group(2).lower()
+            if sid in seen:
+                continue
+            seen.add(sid)
+            out.append(
+                f"https://pocketfm.com/show/{slug}/{sid}" if slug else f"https://pocketfm.com/show/{sid}"
+            )
+    return out
+
+
+def _first_show_url(texts) -> str | None:
+    urls = _all_show_urls(texts)
+    return urls[0] if urls else None
 
 
 async def _get(session: aiohttp.ClientSession, url: str) -> str | None:
     try:
         async with session.get(url, allow_redirects=True) as resp:
-            log.info("GET %s -> %s", url[:120], resp.status)
-            if resp.status == 200:
-                return await resp.text()
+            body = await resp.text() if resp.status == 200 else None
+            log.info("GET %s -> %s (%s bytes)", url[:120], resp.status, len(body or ""))
+            return body
     except Exception as e:
         log.warning("GET %s failed: %s", url[:120], e)
     return None
@@ -71,6 +91,10 @@ async def _find_show_url(session: aiohttp.ClientSession, q: str) -> str | None:
     page = await _get(session, f"https://pocketfm.com/search?q={quote(q)}")
     if page:
         url = _first_show_url([page])
+        log.info(
+            "pocketfm search page: next_data=%s show_mentions=%s found=%s",
+            "__NEXT_DATA__" in page, page.count("/show/"), url,
+        )
         if url:
             return url
 
@@ -78,7 +102,7 @@ async def _find_show_url(session: aiohttp.ClientSession, q: str) -> str | None:
     page = await _get(session, f"https://html.duckduckgo.com/html/?q={quote(f'site:pocketfm.com/show {q}')}")
     if page:
         soup = BeautifulSoup(page, "html.parser")
-        hrefs = [_clean_ddg_href(a.get("href", "")) for a in soup.select("a.result__a")]
+        hrefs = [_clean_ddg_href(a.get("href", "")) for a in soup.find_all("a", href=True)]
         url = _first_show_url(hrefs)
         if url:
             return url
@@ -87,7 +111,7 @@ async def _find_show_url(session: aiohttp.ClientSession, q: str) -> str | None:
     page = await _get(session, f"https://www.bing.com/search?q={quote(f'site:pocketfm.com/show {q}')}")
     if page:
         soup = BeautifulSoup(page, "html.parser")
-        hrefs = [_clean_bing_href(a.get("href", "")) for a in soup.select("li.b_algo h2 a")]
+        hrefs = [_clean_bing_href(a.get("href", "")) for a in soup.find_all("a", href=True)]
         url = _first_show_url(hrefs)
         if url:
             return url
@@ -100,7 +124,7 @@ async def search_pocketfm(query: str) -> dict | None:
     if not q:
         return None
 
-    timeout = aiohttp.ClientTimeout(total=20)
+    timeout = aiohttp.ClientTimeout(total=10)
     async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
         story_url = await _find_show_url(session, q)
         if not story_url:
@@ -148,3 +172,11 @@ async def search_pocketfm(query: str) -> dict | None:
             "extra_episodes": 0,
             "url": story_url,
         }
+
+
+async def debug_search(query: str) -> tuple[str, list[str]]:
+    """Admin helper: returns (raw pocketfm search page, candidate show urls)."""
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
+        page = await _get(session, f"https://pocketfm.com/search?q={quote(query)}") or ""
+    return page, _all_show_urls([page])
