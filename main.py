@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -6,6 +7,7 @@ from fastapi import FastAPI
 from pyrogram import Client
 
 from info import API_ID, API_HASH, BOT_TOKEN, PORT
+from utils.refresher import refresh_loop
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,9 +28,11 @@ bot = Client(
 async def lifespan(app: FastAPI):
     await bot.start()
     logging.getLogger("bot").info("Bot started")
+    refresher = asyncio.create_task(refresh_loop())
     try:
         yield
     finally:
+        refresher.cancel()
         await bot.stop()
 
 
