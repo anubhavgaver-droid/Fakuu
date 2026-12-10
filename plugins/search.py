@@ -1,9 +1,19 @@
-import traceback
+import logging
+
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
+
 from info import ADMIN
-from database.mongo import get_cached_story, save_story, update_extra_episodes
+from database.mongo import (
+    get_cached_story,
+    get_story_by_key,
+    save_story,
+    update_extra_episodes,
+    story_key,
+)
 from utils.pocketfm import search_pocketfm
+
+log = logging.getLogger("search")
 
 WAITING_EXTRA_ADMIN = {}
 
@@ -21,23 +31,10 @@ def build_story_caption(story: dict) -> str:
 
 
 def build_story_keyboard(story: dict, is_admin: bool = False) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            InlineKeyboardButton(
-                "Contact",
-                callback_data=f"contact_story:{story['title'][:45]}",
-            )
-        ]
-    ]
+    key = story.get("key") or story_key(story["title"])
+    rows = [[InlineKeyboardButton("Contact", callback_data=f"contact_story:{key}")]]
     if is_admin:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "Set Extra Episodes",
-                    callback_data=f"set_extra:{story['title'][:45]}",
-                )
-            ]
-        )
+        rows.append([InlineKeyboardButton("Set Extra Episodes", callback_data=f"set_extra:{key}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -48,39 +45,33 @@ async def start_cmd(client: Client, message: Message):
     )
 
 
-@Client.on_message(filters.private & filters.text & ~filters.command(["start"]))
+@Client.on_message(filters.private & filters.text & ~filters.command(["start", "end"]))
 async def handle_text(client: Client, message: Message):
     user_id = message.from_user.id
-    text = (message.text or "").strip()
-    if not text:
-        return
-
-    # Admin updating extra episodes count
-    if user_id == ADMIN and user_id in WAITING_EXTRA_ADMIN:
-        title = WAITING_EXTRA_ADMIN.pop(user_id)
-        if not text.isdigit():
-            await message.reply_text("कृपया केवल सही संख्या (number) लिखें।")
-            return
-        extra_val = int(text)
-        await update_extra_episodes(title, extra_val)
-        story = await get_cached_story(title)
-        await message.reply_text(f"**{title}** के लिए Extra Episodes **{extra_val}** सेट कर दिए गए हैं।")
-        if story:
-            await send_story_card(client, message.chat.id, story, is_admin=True)
-        return
-
-    # 1. तुरंत सर्चिंग स्टेटस भेजें ताकि यूज़र को तुरंत रिस्पांस दिखे
-    status = await message.reply_text(f"**{text}** — Pocket FM पर सर्च किया जा रहा है...")
+    text = message.text.strip()
+    log.info("Search request from %s: %r", user_id, text)
 
     try:
+        if user_id == ADMIN and user_id in WAITING_EXTRA_ADMIN:
+            key = WAITING_EXTRA_ADMIN.pop(user_id)
+            if not text.isdigit():
+                await message.reply_text("कृपया केवल सही संख्या (number) लिखें।")
+                return
+            extra_val = int(text)
+            await update_extra_episodes(key, extra_val)
+            story = await get_story_by_key(key)
+            if story:
+                await message.reply_text(f"**{story['title']}** के लिए Extra Episodes **{extra_val}** सेट कर दिए गए हैं।")
+                await send_story_card(client, message.chat.id, story, is_admin=True)
+            return
+
+        status = await message.reply_text("Pocket FM पर खोजा जा रहा है...")
+
         story = await get_cached_story(text)
         if not story:
-            await status.edit_text(f"**{text}** — Pocket FM से डिटेल फेच की जा रही है...")
             fetched = await search_pocketfm(text)
             if not fetched:
-                await status.edit_text(
-                    f"**{text}** के लिए Pocket FM से डिटेल नहीं मिल पाई। कृपया पूरा/सही नाम लिखकर दोबारा कोशिश करें।"
-                )
+                await status.edit_text("इस नाम से Pocket FM पर कोई स्टोरी नहीं मिली। सही नाम लिखकर दोबारा कोशिश करें।")
                 return
             await save_story(fetched)
             story = fetched
@@ -88,10 +79,9 @@ async def handle_text(client: Client, message: Message):
         await status.delete()
         await send_story_card(client, message.chat.id, story, is_admin=(user_id == ADMIN))
 
-    except Exception as e:
-        print("Search error:", repr(e))
-        traceback.print_exc()
-        await status.edit_text(f"डिटेल लाते समय समस्या आई: `{type(e).__name__}`")
+    except Exception:
+        log.exception("handle_text failed for query %r", text)
+        await message.reply_text("कुछ गड़बड़ हो गई। थोड़ी देर बाद दोबारा कोशिश करें।")
 
 
 async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: bool = False):
@@ -108,13 +98,9 @@ async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: b
             )
             return
         except Exception:
-            pass
+            log.exception("send_photo failed, falling back to text")
 
-    await client.send_message(
-        chat_id=chat_id,
-        text=caption,
-        reply_markup=keyboard,
-    )
+    await client.send_message(chat_id=chat_id, text=caption, reply_markup=keyboard)
 
 
 @Client.on_callback_query(filters.regex(r"^set_extra:"))
@@ -122,7 +108,11 @@ async def set_extra_cb(client: Client, query: CallbackQuery):
     if query.from_user.id != ADMIN:
         await query.answer("केवल एडमिन यह सेटिंग बदल सकता है।", show_alert=True)
         return
-    title = query.data.split(":", 1)[1]
-    WAITING_EXTRA_ADMIN[ADMIN] = title
-    await query.message.reply_text(f"**{title}** के लिए Extra Episodes की संख्या भेजें:")
+    key = query.data.split(":", 1)[1]
+    story = await get_story_by_key(key)
+    if not story:
+        await query.answer("स्टोरी नहीं मिली।", show_alert=True)
+        return
+    WAITING_EXTRA_ADMIN[ADMIN] = key
+    await query.message.reply_text(f"**{story['title']}** के लिए Extra Episodes की संख्या भेजें:")
     await query.answer()
