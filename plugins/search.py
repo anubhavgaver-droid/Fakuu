@@ -52,12 +52,19 @@ async def raw_cmd(client: Client, message: Message):
     if not q:
         await message.reply_text("उपयोग: /raw स्टोरी नाम")
         return
+    import re
     page, urls = await debug_search(q)
     bio = io.BytesIO(page.encode("utf-8", "ignore"))
     bio.name = "pocketfm_search.html"
     await message.reply_document(
         bio,
         caption=f"bytes: {len(page)}\nshow urls: {urls[:5] or 'none'}",
+    )
+    scripts = re.findall(r'<script[^>]+src="([^"]+)"', page)[:15]
+    apis = sorted(set(re.findall(r'https?://[^"\'\s<>\\]*api[^"\'\s<>\\]*', page)))[:15]
+    await message.reply_text(
+        "scripts:\n" + "\n".join(scripts or ["none"]) + "\n\napi urls:\n" + "\n".join(apis or ["none"]),
+        disable_web_page_preview=True,
     )
 
 
