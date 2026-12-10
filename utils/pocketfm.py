@@ -137,11 +137,23 @@ async def _serper_search(session, q: str) -> str | None:
         return None
 
 
-async def _find_show_url(session, q: str) -> str | None:
+async def _engine_results(session, q: str):
+    """Yield (engine_name, [show urls]) one engine at a time (lazy, so we stop early)."""
     if SERPER_API_KEY:
-        url = await _serper_search(session, q)
-        if url:
-            return url
+        try:
+            async with session.post(
+                "https://google.serper.dev/search",
+                json={"q": f"{q} site:pocketfm.com"},
+                headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as r:
+                data = await r.json()
+            links = [o.get("link", "") for o in data.get("organic", [])]
+            urls = _all_show_urls(links)
+            LAST_DIAG.append(f"serper: {len(urls)} show links")
+            yield "serper", urls
+        except Exception as e:
+            LAST_DIAG.append(f"serper: failed ({type(e).__name__})")
 
     bq = quote(f"{q} pocketfm.com show audio series")
     sq = quote(f"{q} site:pocketfm.com")
@@ -165,10 +177,8 @@ async def _find_show_url(session, q: str) -> str | None:
             texts += [_clean_bing_href(_clean_ddg_href(a["href"])) for a in soup.find_all("a", href=True)]
         urls = _all_show_urls(texts)
         LAST_DIAG.append(f"{name}: {len(urls)} show links")
-        url = _best_url(urls, q)
-        if url:
-            return url
-    return None
+        if urls:
+            yield name, urls
 
 
 # ---------------------------------------------------------------- parsing a show page
@@ -211,6 +221,7 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
     if not og_title:
         return None
     return {
+        "match_title": html.unescape(og_title.get("content", "")),
         "title": _clean_title(og_title.get("content", ""), q),
         "photo": og_image["content"].strip() if og_image and og_image.get("content") else None,
         "description": (html.unescape(og_desc["content"].strip()) if og_desc and og_desc.get("content")
@@ -230,6 +241,7 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
     imgs = re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", md)
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
     return {
+        "match_title": html.unescape(raw_title),
         "title": _clean_title(raw_title, q),
         "photo": photo,
         "description": "Pocket FM Audio Story",
@@ -237,6 +249,37 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
         "extra_episodes": 0,
         "url": story_url,
     }
+
+
+# ---------------------------------------------------------------- matching
+MATCH_THRESHOLD = 0.6
+
+
+def _words(t: str) -> list[str]:
+    return re.findall(r"[a-z0-9\u0900-\u097f]+", t.lower())
+
+
+def match_score(query: str, title: str) -> float:
+    """0..1 — how well a Pocket FM page title matches what the user typed (typo tolerant)."""
+    qw, tw = _words(query), _words(title)
+    if not qw or not tw:
+        return 0.0
+
+    def hit(w: str) -> bool:
+        return any(SequenceMatcher(None, w, x).ratio() >= 0.8 for x in tw)
+
+    cov = sum(hit(w) for w in qw) / len(qw)
+    seq = SequenceMatcher(None, " ".join(qw), " ".join(tw)).ratio()
+    return 0.6 * cov + 0.4 * seq
+
+
+async def _fetch_show(session, story_url: str, q: str) -> dict | None:
+    page = await _get(session, story_url, label="show-page")
+    story = _parse_html(page, story_url, q) if page else None
+    if not story:  # blocked / empty -> let Jina fetch & render it
+        md = await _get(session, JINA + story_url, label="show-page-via-jina", timeout=35)
+        story = _parse_markdown(md, story_url, q) if md else None
+    return story
 
 
 # ---------------------------------------------------------------- public API
@@ -247,20 +290,46 @@ async def search_pocketfm(query: str) -> dict | None:
         return None
 
     async with aiohttp.ClientSession(headers=HEADERS) as session:
-        # user may paste a Pocket FM link directly (with or without other words)
-        story_url = _first_show_url([q]) or await _find_show_url(session, q)
-        if not story_url:
-            log.warning("No Pocket FM show URL found for %r | %s", q, LAST_DIAG)
-            return None
+        # user pasted a Pocket FM link (alone or with other words): trust it, no matching needed
+        direct = _first_show_url([q])
+        if direct:
+            story = await _fetch_show(session, direct, q)
+            if story:
+                story.pop("match_title", None)
+            return story
 
-        page = await _get(session, story_url, label="show-page")
-        story = _parse_html(page, story_url, q) if page else None
-        if not story:  # blocked / empty -> let Jina fetch & render it
-            md = await _get(session, JINA + story_url, label="show-page-via-jina", timeout=35)
-            story = _parse_markdown(md, story_url, q) if md else None
-        if not story:
-            log.warning("Could not read show page %s | %s", story_url, LAST_DIAG)
-        return story
+        checked: set[str] = set()
+        best_score, best_story = 0.0, None
+
+        async for name, urls in _engine_results(session, q):
+            # check the most promising candidates of this engine against the REAL page title
+            def slug_score(u: str) -> float:
+                parts = u.split("/show/")[-1].split("/")
+                return SequenceMatcher(None, _slugify(q), parts[0]).ratio() if len(parts) > 1 else 0.0
+
+            for u in sorted(urls, key=slug_score, reverse=True)[:6]:
+                if u in checked or len(checked) >= 10:
+                    continue
+                checked.add(u)
+                story = await _fetch_show(session, u, q)
+                if not story:
+                    continue
+                sc = match_score(q, story.get("match_title") or story["title"])
+                log.info("candidate %s title=%r score=%.2f", u, story["title"], sc)
+                LAST_DIAG.append(f"candidate '{story['title']}' score {sc:.2f}")
+                if sc > best_score:
+                    best_score, best_story = sc, story
+                if sc >= 0.9:  # near-perfect match, stop early
+                    break
+            if best_score >= MATCH_THRESHOLD and (best_score >= 0.9 or len(checked) >= 4):
+                break
+
+        if best_story and best_score >= MATCH_THRESHOLD:
+            best_story.pop("match_title", None)
+            return best_story
+
+        log.warning("No good match for %r (best %.2f) | %s", q, best_score, LAST_DIAG)
+        return None
 
 
 async def debug_search(query: str) -> tuple[str, list[str]]:
