@@ -1,3 +1,4 @@
+import traceback
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
 from info import ADMIN
@@ -50,8 +51,11 @@ async def start_cmd(client: Client, message: Message):
 @Client.on_message(filters.private & filters.text & ~filters.command(["start"]))
 async def handle_text(client: Client, message: Message):
     user_id = message.from_user.id
-    text = message.text.strip()
+    text = (message.text or "").strip()
+    if not text:
+        return
 
+    # Admin updating extra episodes count
     if user_id == ADMIN and user_id in WAITING_EXTRA_ADMIN:
         title = WAITING_EXTRA_ADMIN.pop(user_id)
         if not text.isdigit():
@@ -65,19 +69,29 @@ async def handle_text(client: Client, message: Message):
             await send_story_card(client, message.chat.id, story, is_admin=True)
         return
 
-    status = await message.reply_text("Pocket FM पर खोजा जा रहा है...")
+    # 1. तुरंत सर्चिंग स्टेटस भेजें ताकि यूज़र को तुरंत रिस्पांस दिखे
+    status = await message.reply_text(f"**{text}** — Pocket FM पर सर्च किया जा रहा है...")
 
-    story = await get_cached_story(text)
-    if not story:
-        fetched = await search_pocketfm(text)
-        if not fetched:
-            await status.edit_text("इस नाम से Pocket FM पर कोई स्टोरी नहीं मिली। सही नाम लिखकर दोबारा कोशिश करें।")
-            return
-        await save_story(fetched)
-        story = fetched
+    try:
+        story = await get_cached_story(text)
+        if not story:
+            await status.edit_text(f"**{text}** — Pocket FM से डिटेल फेच की जा रही है...")
+            fetched = await search_pocketfm(text)
+            if not fetched:
+                await status.edit_text(
+                    f"**{text}** के लिए Pocket FM से डिटेल नहीं मिल पाई। कृपया पूरा/सही नाम लिखकर दोबारा कोशिश करें।"
+                )
+                return
+            await save_story(fetched)
+            story = fetched
 
-    await status.delete()
-    await send_story_card(client, message.chat.id, story, is_admin=(user_id == ADMIN))
+        await status.delete()
+        await send_story_card(client, message.chat.id, story, is_admin=(user_id == ADMIN))
+
+    except Exception as e:
+        print("Search error:", repr(e))
+        traceback.print_exc()
+        await status.edit_text(f"डिटेल लाते समय समस्या आई: `{type(e).__name__}`")
 
 
 async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: bool = False):
