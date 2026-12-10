@@ -9,6 +9,11 @@ from urllib.parse import quote, unquote, urlparse, parse_qs
 import aiohttp
 from bs4 import BeautifulSoup
 
+try:
+    from unidecode import unidecode
+except Exception:  # optional dependency
+    unidecode = None
+
 log = logging.getLogger("pocketfm")
 
 # Last search diagnostics (shown to the admin when a search fails)
@@ -181,6 +186,64 @@ async def _engine_results(session, q: str):
             yield name, urls
 
 
+
+# ---------------------------------------------------------------- english name + language
+INDIC_RE = re.compile(r"[\u0900-\u0DFF\u0600-\u06FF]")
+
+
+def to_english(text: str) -> str:
+    """Transliterate Hindi/Indic/Urdu text to English letters (best effort). Latin text is unchanged."""
+    if unidecode and INDIC_RE.search(text):
+        return re.sub(r"\s+", " ", unidecode(text)).strip()
+    return text
+
+
+def _english_title(title: str, story_url: str) -> str:
+    """If the title is not in English letters, use Pocket FM's own English slug (…/show/khamosh-baazigar/<id>)."""
+    if not INDIC_RE.search(title):
+        return title
+    parts = story_url.split("/show/")[-1].split("/")
+    if len(parts) > 1 and parts[0]:
+        return parts[0].replace("-", " ").title()
+    return to_english(title).title()
+
+
+_LANGS = ["Hindi", "English", "Tamil", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi",
+          "Gujarati", "Punjabi", "Odia", "Bhojpuri", "Urdu", "Haryanvi", "Rajasthani", "Assamese"]
+_LANG_ALT = "|".join(_LANGS)
+_LANG_CODES = {"hi": "Hindi", "en": "English", "ta": "Tamil", "te": "Telugu", "kn": "Kannada",
+               "ml": "Malayalam", "bn": "Bengali", "mr": "Marathi", "gu": "Gujarati", "pa": "Punjabi",
+               "or": "Odia", "ur": "Urdu", "bho": "Bhojpuri"}
+_SCRIPTS = [
+    (r"[\u0B80-\u0BFF]", "Tamil"), (r"[\u0C00-\u0C7F]", "Telugu"), (r"[\u0C80-\u0CFF]", "Kannada"),
+    (r"[\u0D00-\u0D7F]", "Malayalam"), (r"[\u0980-\u09FF]", "Bengali"), (r"[\u0A80-\u0AFF]", "Gujarati"),
+    (r"[\u0A00-\u0A7F]", "Punjabi"), (r"[\u0B00-\u0B7F]", "Odia"), (r"[\u0600-\u06FF]", "Urdu"),
+    (r"[\u0900-\u097F]", "Hindi"),
+]
+
+
+def _detect_language(raw: str, text: str, title: str, desc: str) -> str:
+    head = f"{title} {desc}"
+    # 1) script of the story's own title / description (most reliable)
+    for pat, lang in _SCRIPTS:
+        if re.search(pat, head):
+            return lang
+    # 2) "Hindi audio series" style phrase anywhere on the page
+    m = re.search(rf"\b({_LANG_ALT})\s+(?:audio\s*series|audio\s*story|audiobook)", f"{head} {text}", re.I)
+    if m:
+        return m.group(1).title()
+    # 3) language word in title/description
+    m = re.search(rf"\b({_LANG_ALT})\b", head, re.I)
+    if m:
+        return m.group(1).title()
+    # 4) schema.org inLanguage
+    m = re.search(r'"inLanguage"\s*:\s*"([A-Za-z-]{2,12})"', raw)
+    if m:
+        code = m.group(1).lower().split("-")[0]
+        return _LANG_CODES.get(code, "")
+    return ""
+
+
 # ---------------------------------------------------------------- parsing a show page
 def _to_int(s: str) -> int:
     return int(s.replace(",", ""))
@@ -220,13 +283,16 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
     og_desc = soup.find("meta", property="og:description")
     if not og_title:
         return None
+    raw_title = html.unescape(og_title.get("content", ""))
+    desc = (html.unescape(og_desc["content"].strip()) if og_desc and og_desc.get("content")
+            else "Pocket FM Audio Story")
     return {
-        "match_title": html.unescape(og_title.get("content", "")),
-        "title": _clean_title(og_title.get("content", ""), q),
+        "match_title": raw_title,
+        "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": og_image["content"].strip() if og_image and og_image.get("content") else None,
-        "description": (html.unescape(og_desc["content"].strip()) if og_desc and og_desc.get("content")
-                        else "Pocket FM Audio Story")[:400],
+        "description": desc[:400],
         "total_episodes": _episodes_from(page, soup.get_text(" ")),
+        "language": _detect_language(page, soup.get_text(" "), raw_title, desc),
         "extra_episodes": 0,
         "url": story_url,
     }
@@ -242,10 +308,11 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
     return {
         "match_title": html.unescape(raw_title),
-        "title": _clean_title(raw_title, q),
+        "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": photo,
         "description": "Pocket FM Audio Story",
         "total_episodes": _episodes_from(md, md),
+        "language": _detect_language(md, md, raw_title, ""),
         "extra_episodes": 0,
         "url": story_url,
     }
@@ -285,9 +352,11 @@ async def _fetch_show(session, story_url: str, q: str) -> dict | None:
 # ---------------------------------------------------------------- public API
 async def search_pocketfm(query: str) -> dict | None:
     LAST_DIAG.clear()
-    q = query.strip()
-    if not q:
+    q_orig = query.strip()
+    if not q_orig:
         return None
+    q = to_english(q_orig)  # Hindi/Devanagari typed -> English letters for searching
+    variants = [q] if q == q_orig else [q, q_orig]
 
     async with aiohttp.ClientSession(headers=HEADERS) as session:
         # user pasted a Pocket FM link (alone or with other words): trust it, no matching needed
@@ -314,7 +383,12 @@ async def search_pocketfm(query: str) -> dict | None:
                 story = await _fetch_show(session, u, q)
                 if not story:
                     continue
-                sc = match_score(q, story.get("match_title") or story["title"])
+                slug_words = u.split("/show/")[-1].split("/")[0].replace("-", " ")
+                sc = max(
+                    match_score(v, t)
+                    for v in variants
+                    for t in (story.get("match_title") or story["title"], story["title"], slug_words)
+                )
                 log.info("candidate %s title=%r score=%.2f", u, story["title"], sc)
                 LAST_DIAG.append(f"candidate '{story['title']}' score {sc:.2f}")
                 if sc > best_score:
@@ -338,3 +412,15 @@ async def debug_search(query: str) -> tuple[str, list[str]]:
     async with aiohttp.ClientSession(headers=HEADERS) as session:
         page = await _get(session, f"{JINA}https://pocketfm.com/search?q={quote(query)}", label="jina", timeout=35) or ""
     return page, _all_show_urls([page])
+
+
+async def refresh_story(story: dict) -> dict | None:
+    """Re-read an already known story page (no searching) to update episodes/language/photo."""
+    url = story.get("url")
+    if not url:
+        return None
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        new = await _fetch_show(session, url, story.get("title", ""))
+    if new:
+        new.pop("match_title", None)
+    return new
