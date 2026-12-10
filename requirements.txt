@@ -1,0 +1,7 @@
+kurigram
+fastapi
+uvicorn
+motor
+aiohttp
+beautifulsoup4
+tgcrypto
