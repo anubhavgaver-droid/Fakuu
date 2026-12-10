@@ -66,7 +66,7 @@ async def end_chat_cmd(client: Client, message: Message):
 
 
 # group=-1 runs BEFORE the search handler; stop_propagation keeps search from also firing.
-@Client.on_message(filters.private & ~filters.command(["start", "end"]) & relay_filter, group=-1)
+@Client.on_message(filters.private & ~filters.command(["start", "end", "raw"]) & relay_filter, group=-1)
 async def relay_messages(client: Client, message: Message):
     sender_id = message.from_user.id
 

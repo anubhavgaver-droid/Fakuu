@@ -11,7 +11,7 @@ from database.mongo import (
     update_extra_episodes,
     story_key,
 )
-from utils.pocketfm import search_pocketfm
+from utils.pocketfm import search_pocketfm, debug_search
 
 log = logging.getLogger("search")
 
@@ -45,7 +45,23 @@ async def start_cmd(client: Client, message: Message):
     )
 
 
-@Client.on_message(filters.private & filters.text & ~filters.command(["start", "end"]))
+@Client.on_message(filters.private & filters.user(ADMIN) & filters.command("raw"))
+async def raw_cmd(client: Client, message: Message):
+    import io
+    q = " ".join(message.command[1:]).strip()
+    if not q:
+        await message.reply_text("उपयोग: /raw स्टोरी नाम")
+        return
+    page, urls = await debug_search(q)
+    bio = io.BytesIO(page.encode("utf-8", "ignore"))
+    bio.name = "pocketfm_search.html"
+    await message.reply_document(
+        bio,
+        caption=f"bytes: {len(page)}\nshow urls: {urls[:5] or 'none'}",
+    )
+
+
+@Client.on_message(filters.private & filters.text & ~filters.command(["start", "end", "raw"]))
 async def handle_text(client: Client, message: Message):
     user_id = message.from_user.id
     text = message.text.strip()
