@@ -1,5 +1,7 @@
 import hashlib
+import random
 import re
+import time
 
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -33,13 +35,47 @@ async def get_story_by_key(key: str):
     return await stories_col.find_one({"key": key})
 
 
+def _next_refresh_ts() -> float:
+    """Next auto-refresh: random 36-48 hours from now."""
+    return time.time() + random.uniform(36, 48) * 3600
+
+
 async def save_story(story: dict):
+    story = dict(story)
     story["key"] = story_key(story["title"])
+    story["next_refresh"] = _next_refresh_ts()
+    extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the admin already set
     await stories_col.update_one(
         {"key": story["key"]},
-        {"$set": story},
+        {"$set": story, "$setOnInsert": {"extra_episodes": extra}},
         upsert=True,
     )
+
+
+async def get_due_stories(limit: int = 5):
+    now = time.time()
+    cur = stories_col.find(
+        {
+            "url": {"$exists": True},
+            "$or": [{"next_refresh": {"$lte": now}}, {"next_refresh": {"$exists": False}}],
+        }
+    ).limit(limit)
+    return await cur.to_list(length=limit)
+
+
+async def apply_refresh(old: dict, new: dict | None):
+    """Store refreshed data (keeps admin's extra_episodes). On failure retry in ~3 hours."""
+    if not new:
+        await stories_col.update_one({"key": old["key"]}, {"$set": {"next_refresh": time.time() + 3 * 3600}})
+        return None
+    fields = {"next_refresh": _next_refresh_ts()}
+    if new.get("total_episodes"):
+        fields["total_episodes"] = new["total_episodes"]
+    for k in ("language", "photo", "description"):
+        if new.get(k):
+            fields[k] = new[k]
+    await stories_col.update_one({"key": old["key"]}, {"$set": fields})
+    return fields
 
 
 async def update_extra_episodes(key: str, extra: int):
