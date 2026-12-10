@@ -1,4 +1,8 @@
+import hashlib
+import re
+
 from motor.motor_asyncio import AsyncIOMotorClient
+
 from info import MONGO_URL, DB_NAME
 
 client = AsyncIOMotorClient(MONGO_URL)
@@ -6,10 +10,18 @@ db = client[DB_NAME]
 
 stories_col = db["pocketfm_stories"]
 chats_col = db["active_chats"]
+relay_col = db["relay_map"]
+
+
+def story_key(title: str) -> str:
+    # Short id for callback_data (Telegram limit is 64 bytes; Hindi titles exceed it)
+    return hashlib.md5(title.strip().lower().encode("utf-8")).hexdigest()[:12]
 
 
 async def get_cached_story(query: str):
-    q = query.strip()
+    q = re.escape(query.strip())
+    if not q:
+        return None
     return await stories_col.find_one(
         {"title": {"$regex": f"^{q}$", "$options": "i"}}
     ) or await stories_col.find_one(
@@ -17,19 +29,21 @@ async def get_cached_story(query: str):
     )
 
 
+async def get_story_by_key(key: str):
+    return await stories_col.find_one({"key": key})
+
+
 async def save_story(story: dict):
+    story["key"] = story_key(story["title"])
     await stories_col.update_one(
-        {"title": story["title"]},
+        {"key": story["key"]},
         {"$set": story},
         upsert=True,
     )
 
 
-async def update_extra_episodes(title: str, extra: int):
-    await stories_col.update_one(
-        {"title": title},
-        {"$set": {"extra_episodes": extra}},
-    )
+async def update_extra_episodes(key: str, extra: int):
+    await stories_col.update_one({"key": key}, {"$set": {"extra_episodes": extra}})
 
 
 async def set_chat_session(user_id: int, story_title: str):
@@ -42,3 +56,20 @@ async def set_chat_session(user_id: int, story_title: str):
 
 async def get_chat_session(user_id: int):
     return await chats_col.find_one({"user_id": user_id, "active": True})
+
+
+async def end_chat_session(user_id: int):
+    await chats_col.update_one({"user_id": user_id}, {"$set": {"active": False}})
+
+
+async def map_admin_message(admin_msg_id: int, user_id: int):
+    await relay_col.update_one(
+        {"admin_msg_id": admin_msg_id},
+        {"$set": {"admin_msg_id": admin_msg_id, "user_id": user_id}},
+        upsert=True,
+    )
+
+
+async def get_relay_target(admin_msg_id: int):
+    doc = await relay_col.find_one({"admin_msg_id": admin_msg_id})
+    return doc["user_id"] if doc else None
