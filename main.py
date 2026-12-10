@@ -1,8 +1,16 @@
+import logging
 from contextlib import asynccontextmanager
+
+import uvicorn
 from fastapi import FastAPI
 from pyrogram import Client
+
 from info import API_ID, API_HASH, BOT_TOKEN, PORT
-import uvicorn
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 bot = Client(
     name="pocketfm_bot",
@@ -17,6 +25,7 @@ bot = Client(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await bot.start()
+    logging.getLogger("bot").info("Bot started")
     try:
         yield
     finally:
@@ -32,4 +41,4 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=PORT)
+    uvicorn.run(app, host="0.0.0.0", port=PORT)
