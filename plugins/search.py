@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 
@@ -12,7 +13,7 @@ from database.mongo import (
     update_extra_episodes,
     story_key,
 )
-from utils.pocketfm import search_pocketfm, debug_search, LAST_DIAG
+from utils.pocketfm import search_pocketfm, debug_search, to_english, LAST_DIAG
 from utils.chat import start_chat
 
 log = logging.getLogger("search")
@@ -24,10 +25,13 @@ def build_story_caption(story: dict) -> str:
     total = story.get("total_episodes") or "N/A"
     extra = story.get("extra_episodes", 0)
     desc = story.get("description", "")
+    lang = story.get("language") or "N/A"
+    lang_line = f"**Language:** {lang}\n"
     return (
         f"**{story['title']}**\n\n"
         f"{desc}\n\n"
         f"**Total Episodes:** {total}\n"
+        f"{lang_line}"
         f"**Extra Episodes:** {extra}"
     )
 
@@ -76,6 +80,15 @@ async def raw_cmd(client: Client, message: Message):
     )
 
 
+async def find_cached(text: str):
+    story = await get_cached_story(text)
+    if not story:
+        en = to_english(text)
+        if en != text:
+            story = await get_cached_story(en)
+    return story
+
+
 @Client.on_message(filters.private & filters.text & ~filters.command(["start", "end", "raw"]))
 async def handle_text(client: Client, message: Message):
     user_id = message.from_user.id
@@ -98,7 +111,7 @@ async def handle_text(client: Client, message: Message):
 
         status = await message.reply_text("Pocket FM पर खोजा जा रहा है...")
 
-        story = await get_cached_story(text)
+        story = await find_cached(text)
         if not story:
             fetched = await search_pocketfm(text)
             if not fetched:
@@ -171,16 +184,34 @@ async def handle_group_text(client: Client, message: Message):
     _LAST_GROUP_SEARCH[user_id] = now
 
     log.info("Group search in %s from %s: %r", message.chat.id, user_id, text)
+    status = None
     try:
-        story = await get_cached_story(text)
+        status = await message.reply_text("🔍 Searching...")
+        story = await find_cached(text)
         if not story:
             story = await search_pocketfm(text)
             if not story:
-                return  # stay silent in groups when nothing is found
+                await status.edit_text("❌ Story not found. Please type the full correct name.")
+                asyncio.create_task(_delete_later(status, 10))
+                return
             await save_story(story)
         await send_story_card(client, message.chat.id, story, reply_to=message)
+        await status.delete()
     except Exception:
         log.exception("group search failed for %r", text)
+        if status:
+            try:
+                await status.delete()
+            except Exception:
+                pass
+
+
+async def _delete_later(msg: Message, seconds: int):
+    await asyncio.sleep(seconds)
+    try:
+        await msg.delete()
+    except Exception:
+        pass
 
 
 @Client.on_callback_query(filters.regex(r"^set_extra:"))
