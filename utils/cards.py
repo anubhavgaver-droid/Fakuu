@@ -10,7 +10,7 @@ from utils import state
 log = logging.getLogger("cards")
 
 # every command the bot understands (used to keep commands away from the search / relay handlers)
-ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp"]
+ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings"]
 
 
 def build_story_caption(story: dict) -> str:
@@ -68,14 +68,11 @@ async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: b
     if story.get("photo"):
         try:
             if reply_to is not None:
-                await reply_to.reply_photo(photo=story["photo"], caption=caption, reply_markup=keyboard)
-            else:
-                await client.send_photo(chat_id=chat_id, photo=story["photo"], caption=caption, reply_markup=keyboard)
-            return
+                return await reply_to.reply_photo(photo=story["photo"], caption=caption, reply_markup=keyboard)
+            return await client.send_photo(chat_id=chat_id, photo=story["photo"], caption=caption, reply_markup=keyboard)
         except Exception:
             log.exception("send_photo failed, falling back to text")
 
     if reply_to is not None:
-        await reply_to.reply_text(caption, reply_markup=keyboard)
-    else:
-        await client.send_message(chat_id=chat_id, text=caption, reply_markup=keyboard)
+        return await reply_to.reply_text(caption, reply_markup=keyboard)
+    return await client.send_message(chat_id=chat_id, text=caption, reply_markup=keyboard)

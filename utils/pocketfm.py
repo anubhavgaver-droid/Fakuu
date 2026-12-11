@@ -269,6 +269,28 @@ def _episodes_from(raw: str, text: str) -> int:
     return 0
 
 
+
+def _status_from(text: str) -> str:
+    m = re.search(r"\bStatus\W{0,6}(Ongoing|Completed)\b", text, re.I)
+    if not m:
+        m = re.search(r"\b\d[\d,]*\s*(Ongoing|Completed)\b", text, re.I)
+    return m.group(1).title() if m else ""
+
+
+def _plays_from(text: str) -> tuple[str, float]:
+    """'Plays 3.5K' -> ('3.5K', 3500.0)"""
+    m = re.search(r"\bPlays\W{0,6}([\d][\d.,]*)\s*([KMB]?)\b", text)
+    if not m:
+        return "", 0.0
+    num, unit = m.group(1).replace(",", ""), m.group(2)
+    try:
+        val = float(num)
+    except ValueError:
+        return "", 0.0
+    mult = {"": 1, "K": 1e3, "M": 1e6, "B": 1e9}[unit]
+    return f"{m.group(1)}{unit}", val * mult
+
+
 def _clean_title(t: str, fallback: str) -> str:
     t = html.unescape(t or "").strip()
     t = t.split("|")[0]                      # "Khamosh Baazigar | Audio Series on Pocket FM"
@@ -293,6 +315,9 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
         "description": desc[:400],
         "total_episodes": _episodes_from(page, soup.get_text(" ")),
         "language": _detect_language(page, soup.get_text(" "), raw_title, desc),
+        "status": _status_from(soup.get_text(" ")),
+        "plays": _plays_from(soup.get_text(" "))[0],
+        "plays_n": _plays_from(soup.get_text(" "))[1],
         "extra_episodes": 0,
         "url": story_url,
     }
@@ -313,6 +338,9 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
         "description": "Pocket FM Audio Story",
         "total_episodes": _episodes_from(md, md),
         "language": _detect_language(md, md, raw_title, ""),
+        "status": _status_from(md),
+        "plays": _plays_from(md)[0],
+        "plays_n": _plays_from(md)[1],
         "extra_episodes": 0,
         "url": story_url,
     }
@@ -350,7 +378,7 @@ async def _fetch_show(session, story_url: str, q: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- public API
-async def search_pocketfm(query: str) -> dict | None:
+async def search_pocketfm(query: str, min_score: float | None = None) -> dict | None:
     LAST_DIAG.clear()
     q_orig = query.strip()
     if not q_orig:
@@ -367,6 +395,7 @@ async def search_pocketfm(query: str) -> dict | None:
                 story.pop("match_title", None)
             return story
 
+        threshold = min_score if min_score is not None else MATCH_THRESHOLD
         checked: set[str] = set()
         best_score, best_story = 0.0, None
 
@@ -395,10 +424,10 @@ async def search_pocketfm(query: str) -> dict | None:
                     best_score, best_story = sc, story
                 if sc >= 0.9:  # near-perfect match, stop early
                     break
-            if best_score >= MATCH_THRESHOLD and (best_score >= 0.9 or len(checked) >= 4):
+            if best_score >= threshold and (best_score >= 0.9 or len(checked) >= 4):
                 break
 
-        if best_story and best_score >= MATCH_THRESHOLD:
+        if best_story and best_score >= threshold:
             best_story.pop("match_title", None)
             return best_story
 
@@ -424,3 +453,78 @@ async def refresh_story(story: dict) -> dict | None:
     if new:
         new.pop("match_title", None)
     return new
+
+
+# ---------------------------------------------------------------- Pocket FM "feed" (trending / new / completed)
+FEED_SECTIONS = {
+    "trending this week": "trending",
+    "new arrivals": "new",
+    "top completed series": "completed",
+    "popular on pocket fm": "popular",
+}
+_MD_LINK = re.compile(r'\[([^\]]*)\]\((https?://pocketfm\.com/show/[^)\s"]+)(?:\s+"([^"]*)")?\)')
+
+
+def _add(out: dict, section: str, url: str, title: str):
+    lst = out.setdefault(section, [])
+    if all(url != x["url"] for x in lst):
+        lst.append({"url": url, "title": title})
+
+
+def _feed_from_html(page: str) -> dict[str, list[dict]]:
+    soup = BeautifulSoup(page, "html.parser")
+    out: dict[str, list[dict]] = {}
+    current = "hero"
+    for el in soup.find_all(["h1", "h2", "h3", "a"]):
+        if el.name != "a":
+            current = FEED_SECTIONS.get(el.get_text(" ", strip=True).lower(), "other")
+            continue
+        m = SHOW_RE.search(_normalize(el.get("href", "")))
+        if not m:
+            continue
+        slug, sid = m.group(1), m.group(2).lower()
+        url = f"https://pocketfm.com/show/{slug}/{sid}" if slug else f"https://pocketfm.com/show/{sid}"
+        title = (el.get("title") or el.get_text(" ", strip=True) or "").strip()
+        _add(out, current, url, title)
+    return out
+
+
+def _feed_from_markdown(md: str) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    current = "hero"
+    for line in md.splitlines():
+        h = re.match(r"^#{1,3}\s+(.*)$", line)
+        if h:
+            current = FEED_SECTIONS.get(h.group(1).strip().lower(), "other")
+            continue
+        for m in _MD_LINK.finditer(line):
+            sm = SHOW_RE.search(m.group(2))
+            if not sm:
+                continue
+            slug, sid = sm.group(1), sm.group(2).lower()
+            url = f"https://pocketfm.com/show/{slug}/{sid}" if slug else f"https://pocketfm.com/show/{sid}"
+            _add(out, current, url, (m.group(3) or m.group(1) or "").strip())
+    return out
+
+
+async def fetch_feed(limit_per_section: int = 12) -> dict[str, list[dict]]:
+    """Reads the public Pocket FM shows page and returns {'trending': [...], 'new': [...], 'completed': [...], ...}."""
+    LAST_DIAG.clear()
+    feed: dict[str, list[dict]] = {}
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        page = await _get(session, "https://pocketfm.com/show", label="feed", timeout=20)
+        if page:
+            feed = _feed_from_html(page)
+        if not feed.get("trending"):  # blocked or empty -> render through Jina
+            md = await _get(session, JINA + "https://pocketfm.com/show", label="feed-via-jina", timeout=40)
+            if md:
+                feed = _feed_from_markdown(md) or feed
+    return {k: v[:limit_per_section] for k, v in feed.items() if k in ("hero", "trending", "new", "completed", "popular")}
+
+
+async def fetch_story_from_url(url: str, title_hint: str = "") -> dict | None:
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        story = await _fetch_show(session, url, title_hint)
+    if story:
+        story.pop("match_title", None)
+    return story
