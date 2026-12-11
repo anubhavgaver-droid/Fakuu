@@ -42,27 +42,56 @@ async def mini_app():
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/api/stories")
-async def api_stories(skip: int = 0, limit: int = 24, q: str = "", x_init_data: str = Header(default="")):
+def _ser(it: dict) -> dict:
+    return {
+        "key": it["key"],
+        "title": it["title"],
+        "photo": it.get("photo"),
+        "description": it.get("description", ""),
+        "total_episodes": it.get("total_episodes") or 0,
+        "extra_episodes": it.get("extra_episodes", 0),
+        "language": it.get("language") or "",
+        "status": it.get("status") or "",
+        "plays": it.get("plays") or "",
+    }
+
+
+def _auth(x_init_data: str):
     if not verify_init_data(x_init_data, BOT_TOKEN):
         raise HTTPException(status_code=401, detail="Open this app from Telegram.")
+
+
+@router.get("/api/home")
+async def api_home(x_init_data: str = Header(default="")):
+    """Everything the home screen needs in one call: banner + sections + total count."""
+    _auth(x_init_data)
+    banner, trending, new, completed, ongoing, total = await asyncio.gather(
+        list_stories(0, 6, section="banner"),
+        list_stories(0, 10, section="trending"),
+        list_stories(0, 12, section="new"),
+        list_stories(0, 12, section="completed"),
+        list_stories(0, 12, section="ongoing"),
+        count_stories(),
+    )
+    if not banner:  # feed not loaded yet -> use the top trending ones
+        banner = trending[:6]
+    return {
+        "bot": state.bot_username,
+        "total": total,
+        "banner": [_ser(x) for x in banner],
+        "trending": [_ser(x) for x in trending],
+        "new": [_ser(x) for x in new],
+        "completed": [_ser(x) for x in completed],
+        "ongoing": [_ser(x) for x in ongoing],
+    }
+
+
+@router.get("/api/stories")
+async def api_stories(skip: int = 0, limit: int = 24, q: str = "", section: str = "all",
+                      x_init_data: str = Header(default="")):
+    _auth(x_init_data)
     skip = max(skip, 0)
     limit = min(max(limit, 1), 120)
     q = q.strip()[:80]
-    total, items = await asyncio.gather(count_stories(q), list_stories(skip, limit, q))
-    return {
-        "total": total,
-        "bot": state.bot_username,
-        "stories": [
-            {
-                "key": it["key"],
-                "title": it["title"],
-                "photo": it.get("photo"),
-                "description": it.get("description", ""),
-                "total_episodes": it.get("total_episodes") or 0,
-                "extra_episodes": it.get("extra_episodes", 0),
-                "language": it.get("language") or "",
-            }
-            for it in items
-        ],
-    }
+    total, items = await asyncio.gather(count_stories(q, section), list_stories(skip, limit, q, section))
+    return {"total": total, "bot": state.bot_username, "stories": [_ser(it) for it in items]}

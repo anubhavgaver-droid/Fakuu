@@ -9,6 +9,8 @@ from pyrogram.types import BotCommand
 
 from info import API_ID, API_HASH, BOT_TOKEN, PORT
 from utils.refresher import refresh_loop
+from utils.feed import feed_loop
+from utils.autodelete import autodelete_loop
 from utils import state
 from database.mongo import ensure_keys
 from web import router as web_router
@@ -44,15 +46,21 @@ async def lifespan(app: FastAPI):
             BotCommand("start", "Start the bot"),
             BotCommand("allstories", "View all stories"),
             BotCommand("miniapp", "Open Mini App"),
+            BotCommand("settings", "Group settings (admins)"),
             BotCommand("end", "End chat"),
         ])
     except Exception:
         log.exception("set_bot_commands failed")
-    refresher = asyncio.create_task(refresh_loop())
+    tasks = [
+        asyncio.create_task(refresh_loop()),        # re-reads known stories every 36-48h
+        asyncio.create_task(feed_loop()),           # trending / new / completed from the feed every 6h
+        asyncio.create_task(autodelete_loop(bot)),  # deletes story cards after the group's timer
+    ]
     try:
         yield
     finally:
-        refresher.cancel()
+        for t in tasks:
+            t.cancel()
         await bot.stop()
 
 
