@@ -16,60 +16,112 @@
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;background:var(--bg);color:var(--text);
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
-  body{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    overscroll-behavior-y:contain}
+  body{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
+  [hidden]{display:none!important}
 
-  header{position:sticky;top:0;z-index:5;padding:14px 14px 10px;
-    background:linear-gradient(180deg,var(--bg) 70%,transparent)}
+  /* header */
+  header{position:sticky;top:0;z-index:5;padding:14px 14px 10px;background:linear-gradient(180deg,var(--bg) 75%,transparent)}
   .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
-  h1{margin:0;font-size:22px;font-weight:800;letter-spacing:.2px;
-    background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  h1{margin:0;font-size:22px;font-weight:800;background:linear-gradient(90deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
   .live{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
-  .dot{width:8px;height:8px;border-radius:50%;background:#2ee59d;box-shadow:0 0 0 0 rgba(46,229,157,.6);animation:pulse 1.8s infinite}
-  @keyframes pulse{70%{box-shadow:0 0 0 8px rgba(46,229,157,0)}100%{box-shadow:0 0 0 0 rgba(46,229,157,0)}}
-  .search{display:flex;align-items:center;gap:8px;background:var(--bg2);border:1px solid var(--line);
-    border-radius:14px;padding:0 12px}
-  .search input{flex:1;background:transparent;border:0;outline:0;color:var(--text);font-size:15px;padding:12px 0}
-  .search svg{opacity:.6}
-  .count{margin:10px 2px 0;font-size:12.5px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#2ee59d;animation:pulse 1.8s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(46,229,157,.55)}70%,100%{box-shadow:0 0 0 8px rgba(46,229,157,0)}}
+  .search{display:flex;align-items:center;gap:8px;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:0 12px}
+  .search input{flex:1;background:transparent;border:0;outline:0;color:var(--text);font-size:15px;padding:12px 0;min-width:0}
+  .search svg{opacity:.6;flex:none}
 
-  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:6px 14px 0}
+  /* pull to refresh */
+  .ptr{position:fixed;top:8px;left:50%;margin-left:-15px;width:30px;height:30px;border-radius:50%;z-index:30;
+    background:var(--bg2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;
+    opacity:0;pointer-events:none;transition:opacity .2s}
+  .ptr i{width:16px;height:16px;border-radius:50%;border:2.5px solid var(--line);border-top-color:var(--accent);animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* banner carousel */
+  .banner{position:relative;margin:4px 0 0}
+  .bn-track{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 14px;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;scroll-padding:0 14px}
+  .bn-track::-webkit-scrollbar{display:none}
+  .bn{flex:0 0 100%;scroll-snap-align:center;height:196px;border-radius:22px;position:relative;overflow:hidden;cursor:pointer;
+    background:var(--card);transition:opacity .4s ease}
+  .bn.enter{opacity:0}
+  .bn .bg{position:absolute;inset:-24px;background-size:cover;background-position:center;filter:blur(24px) saturate(1.4);transform:scale(1.1)}
+  .bn .ov{position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,9,20,.78),rgba(8,9,20,.35))}
+  .bn .in{position:relative;display:flex;gap:14px;height:100%;padding:14px;align-items:center}
+  .bn .pz{height:100%;aspect-ratio:2/3;border-radius:14px;overflow:hidden;flex:none;background:linear-gradient(135deg,var(--accent),var(--accent2));
+    box-shadow:0 10px 26px rgba(0,0,0,.45);position:relative}
+  .bn .tx{min-width:0;color:#fff;display:flex;flex-direction:column;gap:8px}
+  .tag{align-self:flex-start;font-size:11px;font-weight:700;letter-spacing:.4px;padding:4px 9px;border-radius:999px;
+    background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  .bn h2{margin:0;font-size:19px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .bn .mt{font-size:12.5px;color:#d5d8f2}
+  .bn .go{align-self:flex-start;font-size:12.5px;font-weight:700;padding:8px 14px;border-radius:12px;background:rgba(255,255,255,.18);backdrop-filter:blur(6px)}
+  .dots{display:flex;justify-content:center;gap:6px;margin-top:10px;min-height:7px}
+  .dots i{width:6px;height:6px;border-radius:50%;background:var(--line);transition:all .25s}
+  .dots i.on{width:18px;border-radius:4px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+
+  /* section rows */
+  .sh{display:flex;justify-content:space-between;align-items:baseline;padding:20px 16px 8px}
+  .sh h3{margin:0;font-size:17px;font-weight:800}
+  .sh a{font-size:13px;color:var(--accent);font-weight:600;cursor:pointer}
+  .hrow{display:flex;gap:12px;overflow-x:auto;padding:2px 14px 8px;scroll-snap-type:x proximity;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .hrow::-webkit-scrollbar{display:none}
+  .hrow .card{flex:0 0 128px;scroll-snap-align:start}
+  .rc{flex:0 0 auto;display:flex;align-items:flex-end;scroll-snap-align:start;transition:opacity .35s ease,transform .35s ease}
+  .rc.enter{opacity:0;transform:translateY(8px)}
+  .rk{font-size:84px;font-weight:900;line-height:.78;margin-right:-16px;z-index:1;color:transparent;
+    -webkit-text-stroke:2.5px var(--accent);text-shadow:0 0 22px rgba(124,92,255,.35);pointer-events:none}
+  .rc .card{width:112px}
+
+  /* cards (shared) */
+  .card{position:relative;border-radius:16px;overflow:hidden;background:var(--card);border:1px solid var(--line);cursor:pointer;
+    transition:opacity .35s ease,transform .35s ease}
+  .card.enter{opacity:0;transform:translateY(8px)}
+  .card:active{transform:scale(.97)}
+  .pw{position:relative;aspect-ratio:2/3;background:linear-gradient(135deg,var(--accent),var(--accent2));overflow:hidden}
+  .pw img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .45s ease}
+  .pw img.ld{opacity:1}
+  .pz img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .45s ease}
+  .pz img.ld{opacity:1}
+  .pz .lt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:800;color:rgba(255,255,255,.9)}
+  .pw .lt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:46px;font-weight:800;color:rgba(255,255,255,.9)}
+  .shade{position:absolute;inset:auto 0 0 0;padding:32px 9px 9px;background:linear-gradient(180deg,transparent,rgba(5,6,14,.93))}
+  .shade .t{font-size:13.5px;font-weight:700;line-height:1.25;color:#fff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .shade .m{margin-top:3px;font-size:11.5px;color:#c9cdea}
+  .badge{position:absolute;top:7px;left:7px;background:rgba(10,12,24,.72);backdrop-filter:blur(6px);color:#fff;font-size:10.5px;font-weight:600;padding:3px 8px;border-radius:999px}
+  .st{position:absolute;top:7px;right:7px;font-size:10px;font-weight:700;padding:3px 7px;border-radius:999px;color:#fff}
+  .st.Completed{background:rgba(46,180,120,.85)} .st.Ongoing{background:rgba(255,160,40,.88)}
+
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:4px 14px 0}
   @media(min-width:560px){.grid{grid-template-columns:repeat(3,1fr)}}
   @media(min-width:820px){.grid{grid-template-columns:repeat(5,1fr)}}
-  .card{position:relative;border-radius:18px;overflow:hidden;background:var(--card);border:1px solid var(--line);
-    cursor:pointer;transition:transform .15s ease;animation:rise .35s ease both}
-  .card:active{transform:scale(.97)}
-  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-  .poster{aspect-ratio:2/3;width:100%;display:block;object-fit:cover;background:linear-gradient(135deg,var(--accent),var(--accent2))}
-  .ph{aspect-ratio:2/3;display:flex;align-items:center;justify-content:center;font-size:54px;font-weight:800;color:#fff;
-    background:linear-gradient(135deg,var(--accent),var(--accent2))}
-  .shade{position:absolute;inset:auto 0 0 0;padding:34px 10px 10px;
-    background:linear-gradient(180deg,transparent,rgba(5,6,14,.92))}
-  .shade .t{font-size:14px;font-weight:700;line-height:1.25;color:#fff;
-    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  .shade .m{margin-top:4px;font-size:11.5px;color:#c9cdea}
-  .badge{position:absolute;top:8px;left:8px;background:rgba(10,12,24,.72);backdrop-filter:blur(6px);
-    color:#fff;font-size:11px;font-weight:600;padding:4px 8px;border-radius:999px}
-
-  .state{padding:60px 24px;text-align:center;color:var(--muted);line-height:1.5}
+  .state{padding:40px 24px;text-align:center;color:var(--muted);line-height:1.5}
   .state b{display:block;color:var(--text);font-size:17px;margin-bottom:6px}
-  #more{height:1px}
-  .spin{margin:18px auto;width:26px;height:26px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:sp .8s linear infinite}
-  @keyframes sp{to{transform:rotate(360deg)}}
+  .foot{height:60px;display:flex;align-items:center;justify-content:center}
+  .spin{width:24px;height:24px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:sp .8s linear infinite;opacity:0;transition:opacity .2s}
+  .spin.on{opacity:1}
+  .back{display:flex;align-items:center;gap:8px;padding:6px 14px 0;font-weight:800;font-size:18px}
+  .back button{background:var(--bg2);border:1px solid var(--line);color:var(--text);border-radius:12px;width:36px;height:36px;font-size:18px;cursor:pointer}
+
+  /* skeleton */
+  .skc{flex:0 0 128px;aspect-ratio:2/3;border-radius:16px;
+    background:linear-gradient(100deg,var(--chip) 30%,rgba(255,255,255,.09) 50%,var(--chip) 70%);background-size:220% 100%;animation:shm 1.3s linear infinite}
+  .skb{flex:0 0 100%;height:196px;border-radius:22px;background:linear-gradient(100deg,var(--chip) 30%,rgba(255,255,255,.09) 50%,var(--chip) 70%);background-size:220% 100%;animation:shm 1.3s linear infinite}
+  @keyframes shm{to{background-position:-220% 0}}
 
   /* detail sheet */
   .overlay{position:fixed;inset:0;background:rgba(3,4,10,.62);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
   .overlay.show{opacity:1;pointer-events:auto}
-  .sheet{position:fixed;left:0;right:0;bottom:0;max-height:92vh;background:var(--bg2);border-radius:24px 24px 0 0;
-    transform:translateY(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1);z-index:21;display:flex;flex-direction:column;
-    border-top:1px solid var(--line)}
+  .sheet{position:fixed;left:0;right:0;bottom:0;max-height:92vh;background:var(--bg2);border-radius:24px 24px 0 0;transform:translateY(105%);
+    transition:transform .28s cubic-bezier(.2,.8,.2,1);z-index:21;display:flex;flex-direction:column;border-top:1px solid var(--line)}
   .sheet.show{transform:none}
   .grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:9px auto 0}
   .sbody{overflow-y:auto;padding:14px 18px 8px;-webkit-overflow-scrolling:touch}
   .hero{display:flex;gap:14px}
-  .hero img,.hero .ph{width:42%;max-width:190px;border-radius:16px;flex:none;aspect-ratio:2/3;object-fit:cover;
-    box-shadow:0 10px 30px rgba(0,0,0,.35)}
-  .hero .ph{font-size:48px}
+  .hero .pw{width:42%;max-width:190px;border-radius:16px;flex:none;box-shadow:0 10px 30px rgba(0,0,0,.35)}
   .hinfo{min-width:0;display:flex;flex-direction:column;gap:10px;justify-content:center}
   .hinfo h2{margin:0;font-size:20px;line-height:1.25}
   .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -83,23 +135,54 @@
 </style>
 </head>
 <body>
+<div class="ptr" id="ptr"><i></i></div>
+
 <header>
-  <div class="top">
-    <h1>Story Library</h1>
-    <div class="live"><span class="dot"></span>Live</div>
-  </div>
+  <div class="top"><h1>Story Library</h1><div class="live"><span class="dot"></span>Live</div></div>
   <label class="search">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input id="q" type="search" placeholder="Search stories" autocomplete="off">
   </label>
-  <div class="count" id="count">Loading...</div>
 </header>
 
 <main>
-  <div class="grid" id="grid"></div>
-  <div class="state" id="state" style="display:none"></div>
-  <div id="spin" class="spin" style="display:none"></div>
-  <div id="more"></div>
+  <!-- HOME -->
+  <div id="home">
+    <div class="banner" id="bannerBox">
+      <div class="bn-track" id="bnTrack"><div class="skb"></div></div>
+      <div class="dots" id="dots"></div>
+    </div>
+
+    <section id="sec-trending" hidden>
+      <div class="sh"><h3>🔥 Top 10 Trending</h3><a data-all="trending">See all ›</a></div>
+      <div class="hrow" id="row-trending"></div>
+    </section>
+    <section id="sec-new" hidden>
+      <div class="sh"><h3>✨ New Stories</h3><a data-all="new">See all ›</a></div>
+      <div class="hrow" id="row-new"></div>
+    </section>
+    <section id="sec-completed" hidden>
+      <div class="sh"><h3>✅ Completed Stories</h3><a data-all="completed">See all ›</a></div>
+      <div class="hrow" id="row-completed"></div>
+    </section>
+    <section id="sec-ongoing" hidden>
+      <div class="sh"><h3>🎧 Ongoing Stories</h3><a data-all="ongoing">See all ›</a></div>
+      <div class="hrow" id="row-ongoing"></div>
+    </section>
+
+    <div class="sh"><h3 id="allTitle">All Stories</h3></div>
+    <div class="grid" id="allGrid"></div>
+    <div class="state" id="allState" hidden></div>
+    <div class="foot" id="allFoot"><div class="spin" id="allSpin"></div></div>
+  </div>
+
+  <!-- LIST (see all / search) -->
+  <div id="listView" hidden>
+    <div class="back"><button id="backBtn" aria-label="Back">‹</button><span id="listTitle"></span></div>
+    <div class="grid" id="listGrid" style="margin-top:10px"></div>
+    <div class="state" id="listState" hidden></div>
+    <div class="foot" id="listFoot"><div class="spin" id="listSpin"></div></div>
+  </div>
 </main>
 
 <div class="overlay" id="overlay"></div>
@@ -113,138 +196,300 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) {
   tg.ready(); tg.expand();
+  if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();   // swipe-down must not close the app (we use it to refresh)
   if (tg.colorScheme === 'light') document.documentElement.classList.add('light');
-  try { tg.setHeaderColor(tg.colorScheme === 'light' ? '#f4f5fb' : '#0b0d17'); tg.setBackgroundColor(tg.colorScheme === 'light' ? '#f4f5fb' : '#0b0d17'); } catch (e) {}
+  try { const c = tg.colorScheme === 'light' ? '#f4f5fb' : '#0b0d17'; tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
 }
 
-const PAGE = 24;
-const el = id => document.getElementById(id);
-const grid = el('grid'), stateBox = el('state'), spin = el('spin'), countEl = el('count');
-let items = [], total = 0, query = '', loading = false, done = false, BOT = '', current = null, lastSig = '';
-
+const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PAGE = 24;
+let BOT = '';
+const store = new Map();          // key -> story (for the detail sheet)
 
-async function api(skip, limit) {
-  const url = `/api/stories?skip=${skip}&limit=${limit}&q=${encodeURIComponent(query)}`;
-  const r = await fetch(url, { headers: { 'X-Init-Data': (tg && tg.initData) || '' }, cache: 'no-store' });
+async function apiGet(path) {
+  const r = await fetch(path, { headers: { 'X-Init-Data': (tg && tg.initData) || '' }, cache: 'no-store' });
   if (r.status === 401) throw new Error('auth');
   if (!r.ok) throw new Error('http ' + r.status);
   return r.json();
 }
 
-function cardHTML(s, i) {
-  const img = s.photo
-    ? `<img class="poster" loading="lazy" src="${esc(s.photo)}" alt="" onerror="this.outerHTML='<div class=&quot;ph&quot;>${esc((s.title||'?')[0])}</div>'">`
-    : `<div class="ph">${esc((s.title || '?')[0])}</div>`;
+// ---------------------------------------------------------------- keyed DOM sync (no flicker)
+// Existing elements are kept, moved only if the order changed, and rebuilt only if their data changed.
+const sig = it => [it.title, it.photo, it.total_episodes, it.extra_episodes, it.language, it.status, it.plays, it.description].join('|');
+
+function sync(container, items, create, patch, usePos) {
+  const existing = new Map();
+  for (const n of Array.from(container.children)) if (n.dataset && n.dataset.k) existing.set(n.dataset.k, n);
+  let prev = null;
+  items.forEach((it, i) => {
+    store.set(it.key, it);
+    let el = existing.get(it.key);
+    const s = sig(it) + (usePos ? '@' + i : '');
+    if (!el) {
+      el = create(it, i);
+      el.dataset.k = it.key; el.dataset.sig = s;
+      el.classList.add('enter');
+      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('enter')));
+    } else {
+      existing.delete(it.key);
+      if (el.dataset.sig !== s) { patch(el, it, i); el.dataset.sig = s; }
+    }
+    const want = prev ? prev.nextElementSibling : container.firstElementChild;
+    if (el !== want) container.insertBefore(el, want);
+    prev = el;
+  });
+  existing.forEach(n => n.remove());
+}
+
+// ---------------------------------------------------------------- card pieces
+function posterHTML(s) {
+  const letter = esc((s.title || '?').trim()[0] || '?');
+  const img = s.photo ? `<img loading="lazy" decoding="async" src="${esc(s.photo)}" alt="">` : '';
+  return `<div class="pw"><div class="lt">${letter}</div>${img}</div>`;
+}
+function wireImages(root) {
+  root.querySelectorAll('img').forEach(img => {
+    if (img.complete && img.naturalWidth) img.classList.add('ld');
+    else { img.onload = () => img.classList.add('ld'); img.onerror = () => img.remove(); }
+  });
+}
+function cardInner(s) {
   const eps = s.total_episodes ? `${s.total_episodes} episodes` : 'Episodes N/A';
   const lang = s.language ? `<span class="badge">${esc(s.language)}</span>` : '';
-  return `<div class="card" data-i="${i}" style="animation-delay:${Math.min(i % PAGE, 12) * 25}ms">
-    ${img}${lang}
-    <div class="shade"><div class="t">${esc(s.title)}</div><div class="m">${eps}</div></div></div>`;
+  const st = s.status ? `<span class="st ${esc(s.status)}">${esc(s.status)}</span>` : '';
+  return `${posterHTML(s)}${lang}${st}<div class="shade"><div class="t">${esc(s.title)}</div><div class="m">${eps}</div></div>`;
+}
+function createCard(s) {
+  const el = document.createElement('div'); el.className = 'card'; el.innerHTML = cardInner(s); wireImages(el); return el;
+}
+function patchCard(el, s) { el.innerHTML = cardInner(s); wireImages(el); }
+
+function createRanked(s, i) {
+  const el = document.createElement('div'); el.className = 'rc';
+  el.innerHTML = `<div class="rk">${i + 1}</div><div class="card">${cardInner(s)}</div>`; wireImages(el); return el;
+}
+function patchRanked(el, s, i) {
+  el.innerHTML = `<div class="rk">${i + 1}</div><div class="card">${cardInner(s)}</div>`; wireImages(el);
 }
 
-function render() {
-  grid.innerHTML = items.map(cardHTML).join('');
-  countEl.textContent = total ? `${total} ${total === 1 ? 'story' : 'stories'}${query ? ' found' : ' in the library'}` : '';
-  if (!items.length && !loading) {
-    stateBox.style.display = 'block';
-    stateBox.innerHTML = query
-      ? `<b>No stories found</b>Try a different name.`
-      : `<b>No stories yet</b>Search a story name in the bot and it will appear here automatically.`;
-  } else stateBox.style.display = 'none';
+// ---------------------------------------------------------------- infinite grid
+class Grid {
+  constructor(root, foot, spin, stateBox, getParams) {
+    Object.assign(this, { root, foot, spin, stateBox, getParams, items: [], total: 0, loading: false, done: false, gen: 0, lastSig: '' });
+    new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) this.more(); }, { rootMargin: '600px' }).observe(foot);
+  }
+  url(skip, limit) {
+    const p = this.getParams();
+    return `/api/stories?skip=${skip}&limit=${limit}&section=${encodeURIComponent(p.section || 'all')}&q=${encodeURIComponent(p.q || '')}`;
+  }
+  render() {
+    sync(this.root, this.items, createCard, patchCard);
+    if (!this.items.length && !this.loading) {
+      this.stateBox.hidden = false;
+      this.stateBox.innerHTML = this.getParams().q ? '<b>No stories found</b>Try a different name.'
+        : '<b>Nothing here yet</b>Search a story name in the bot and it will appear here automatically.';
+    } else this.stateBox.hidden = true;
+  }
+  async first() {                      // user-driven reset (new search / new section)
+    this.gen++; this.items = []; this.done = false; this.loading = false; this.root.replaceChildren(); this.lastSig = '';
+    await this.more();
+  }
+  async more() {
+    if (this.loading || this.done) return;
+    const gen = this.gen; this.loading = true; this.spin.classList.add('on');
+    try {
+      const d = await apiGet(this.url(this.items.length, PAGE));
+      if (gen !== this.gen) return;
+      BOT = d.bot || BOT; this.total = d.total;
+      const seen = new Set(this.items.map(x => x.key));
+      this.items = this.items.concat(d.stories.filter(x => !seen.has(x.key)));
+      this.done = this.items.length >= this.total || d.stories.length === 0;
+    } catch (e) { showError(e, this.stateBox); }
+    this.loading = false; this.spin.classList.remove('on'); this.render();
+    // keep filling if the footer is still on screen (short lists)
+    requestAnimationFrame(() => { if (!this.done && this.foot.getBoundingClientRect().top < innerHeight + 500) this.more(); });
+  }
+  async silent() {                     // background update: nothing is cleared, nothing blinks
+    if (this.loading) return;
+    try {
+      const d = await apiGet(this.url(0, Math.min(Math.max(this.items.length, PAGE), 120)));
+      const s = d.total + '|' + d.stories.map(sig).join('#');
+      if (s === this.lastSig) return;
+      this.lastSig = s; this.total = d.total; this.items = d.stories; this.done = this.items.length >= this.total;
+      this.render();
+    } catch (e) {}
+  }
 }
 
-async function loadFirst() {
-  loading = true; done = false; spin.style.display = 'block';
+const allGrid = new Grid($('allGrid'), $('allFoot'), $('allSpin'), $('allState'), () => ({ section: 'all', q: '' }));
+let listParams = { section: 'all', q: '' };
+const listGrid = new Grid($('listGrid'), $('listFoot'), $('listSpin'), $('listState'), () => listParams);
+
+function showError(e, box) {
+  box.hidden = false;
+  box.innerHTML = (e && e.message === 'auth')
+    ? '<b>Open from Telegram</b>Please open this Mini App from the bot inside Telegram.'
+    : "<b>Couldn't load stories</b>Please check your connection and try again.";
+}
+
+// ---------------------------------------------------------------- banner carousel
+const track = $('bnTrack'), dotsEl = $('dots');
+let bnIndex = 0, bnPaused = false, bnResume = 0, bnCount = 0;
+
+function bannerCreate(s, i) {
+  const el = document.createElement('div'); el.className = 'bn'; bannerFill(el, s, i); return el;
+}
+function bannerFill(el, s, i) {
+  const bg = s.photo ? `style="background-image:url('${esc(s.photo)}')"` : '';
+  const eps = s.total_episodes ? `${s.total_episodes} episodes` : '';
+  const meta = [eps, s.language].filter(Boolean).join(' · ');
+  el.innerHTML = `<div class="bg" ${bg}></div><div class="ov"></div>
+    <div class="in">${posterHTML(s).replace('class="pw"', 'class="pz"')}
+      <div class="tx"><span class="tag">🔥 #${i + 1} TRENDING</span><h2>${esc(s.title)}</h2>
+      <div class="mt">${esc(meta)}</div><span class="go">View details</span></div></div>`;
+  wireImages(el);
+}
+function renderBanner(list) {
+  if (!list.length) { $('bannerBox').hidden = true; return; }
+  $('bannerBox').hidden = false;
+  track.querySelectorAll('.skb').forEach(n => n.remove());
+  sync(track, list, bannerCreate, bannerFill, true);
+  if (list.length !== bnCount) {
+    bnCount = list.length;
+    dotsEl.innerHTML = list.map((_, i) => `<i class="${i === bnIndex ? 'on' : ''}"></i>`).join('');
+  }
+}
+const bnStep = () => { const f = track.firstElementChild; return f ? f.offsetWidth + 10 : 1; };
+track.addEventListener('scroll', () => {
+  const i = Math.round(track.scrollLeft / bnStep());
+  if (i !== bnIndex) { bnIndex = i; Array.from(dotsEl.children).forEach((d, k) => d.classList.toggle('on', k === i)); }
+}, { passive: true });
+['touchstart', 'pointerdown'].forEach(ev => track.addEventListener(ev, () => { bnPaused = true; }, { passive: true }));
+['touchend', 'pointerup', 'touchcancel'].forEach(ev => track.addEventListener(ev, () => { bnPaused = false; bnResume = Date.now() + 5000; }, { passive: true }));
+setInterval(() => {                      // slides every 4 seconds; swipe left/right any time
+  if (bnPaused || Date.now() < bnResume || document.hidden || bnCount < 2) return;
+  if ($('home').hidden || sheet.classList.contains('show')) return;
+  const next = (bnIndex + 1) % bnCount;
+  track.scrollTo({ left: next * bnStep(), behavior: 'smooth' });
+}, 4000);
+track.addEventListener('click', e => { const b = e.target.closest('.bn'); if (b) openSheet(b.dataset.k); });
+
+// ---------------------------------------------------------------- home sections
+const ROWS = ['trending', 'new', 'completed', 'ongoing'];
+let lastHome = '';
+async function loadHome() {
   try {
-    const d = await api(0, PAGE);
-    BOT = d.bot || BOT; total = d.total; items = d.stories; done = items.length >= total;
-    lastSig = sig(d);
-  } catch (e) { showError(e); }
-  loading = false; spin.style.display = 'none'; render();
+    const d = await apiGet('/api/home');
+    BOT = d.bot || BOT;
+    $('allTitle').textContent = d.total ? `All Stories (${d.total})` : 'All Stories';
+    const s = JSON.stringify(d);
+    if (s === lastHome) return;
+    lastHome = s;
+    renderBanner(d.banner || []);
+    for (const name of ROWS) {
+      const list = d[name] || [];
+      $('sec-' + name).hidden = list.length === 0;
+      sync($('row-' + name), list, name === 'trending' ? createRanked : createCard, name === 'trending' ? patchRanked : patchCard, name === 'trending');
+    }
+  } catch (e) { if (e.message === 'auth') showError(e, $('allState')); }
 }
+document.querySelectorAll('[data-all]').forEach(a => a.addEventListener('click', () => {
+  const name = a.dataset.all;
+  const titles = { trending: '🔥 Top Trending', new: '✨ New Stories', completed: '✅ Completed Stories', ongoing: '🎧 Ongoing Stories' };
+  showList(titles[name], { section: name, q: '' });
+}));
+for (const name of [...ROWS]) $('row-' + name).addEventListener('click', e => {
+  const c = e.target.closest('[data-k]'); if (c) openSheet(c.dataset.k);
+});
+for (const g of [$('allGrid'), $('listGrid')]) g.addEventListener('click', e => {
+  const c = e.target.closest('[data-k]'); if (c) openSheet(c.dataset.k);
+});
 
-async function loadMore() {
-  if (loading || done) return;
-  loading = true; spin.style.display = 'block';
-  try {
-    const d = await api(items.length, PAGE);
-    const seen = new Set(items.map(x => x.key));
-    items = items.concat(d.stories.filter(x => !seen.has(x.key)));
-    total = d.total; done = items.length >= total || d.stories.length === 0;
-  } catch (e) { showError(e); }
-  loading = false; spin.style.display = 'none'; render();
+// ---------------------------------------------------------------- navigation
+function showList(title, params) {
+  listParams = params; $('listTitle').textContent = title;
+  $('home').hidden = true; $('listView').hidden = false; window.scrollTo(0, 0);
+  updateBack(); listGrid.first();
 }
-
-const sig = d => d.total + '|' + d.stories.map(s => [s.key, s.total_episodes, s.extra_episodes, s.language, s.photo].join(':')).join(',');
-
-// auto-update: quietly re-read what is on screen every 20s (new stories / refreshed episodes appear by themselves)
-async function poll() {
-  if (loading || document.hidden || sheet.classList.contains('show')) return;
-  try {
-    const d = await api(0, Math.min(Math.max(items.length, PAGE), 120));
-    const s = sig(d);
-    if (s !== lastSig) { lastSig = s; BOT = d.bot || BOT; total = d.total; items = d.stories; done = items.length >= total; render(); }
-  } catch (e) {}
+function showHome() {
+  $('listView').hidden = true; $('home').hidden = false;
+  if ($('q').value) $('q').value = '';
+  updateBack();
 }
-setInterval(poll, 20000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-
-function showError(e) {
-  stateBox.style.display = 'block';
-  stateBox.innerHTML = (e && e.message === 'auth')
-    ? `<b>Open from Telegram</b>Please open this Mini App from the bot inside Telegram.`
-    : `<b>Couldn't load stories</b>Please check your connection and try again.`;
+$('backBtn').addEventListener('click', showHome);
+function updateBack() {
+  if (!tg) return;
+  if (sheet.classList.contains('show') || !$('listView').hidden) tg.BackButton.show(); else tg.BackButton.hide();
 }
-
-new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) loadMore(); }, { rootMargin: '600px' }).observe(el('more'));
+if (tg) tg.BackButton.onClick(() => { if (sheet.classList.contains('show')) closeSheet(); else showHome(); });
 
 let t;
-el('q').addEventListener('input', e => {
+$('q').addEventListener('input', e => {
   clearTimeout(t);
-  t = setTimeout(() => { query = e.target.value.trim(); loadFirst(); }, 300);
+  t = setTimeout(() => {
+    const q = e.target.value.trim();
+    if (q) showList(`Results for “${q}”`, { section: 'all', q });
+    else if (!$('listView').hidden) showHome();
+  }, 300);
 });
 
-// ---- detail sheet
-const sheet = el('sheet'), overlay = el('overlay');
-grid.addEventListener('click', e => {
-  const c = e.target.closest('.card'); if (!c) return;
-  openSheet(items[+c.dataset.i]);
-});
-
-function openSheet(s) {
+// ---------------------------------------------------------------- detail sheet
+const sheet = $('sheet'), overlay = $('overlay');
+let current = null;
+function openSheet(key) {
+  const s = store.get(key); if (!s) return;
   current = s;
-  const img = s.photo
-    ? `<img src="${esc(s.photo)}" alt="" onerror="this.outerHTML='<div class=&quot;ph&quot;>${esc((s.title||'?')[0])}</div>'">`
-    : `<div class="ph">${esc((s.title || '?')[0])}</div>`;
-  el('sbody').innerHTML = `
-    <div class="hero">${img}
-      <div class="hinfo"><h2>${esc(s.title)}</h2>
-        <div class="chips">
-          <div class="chip">Total Episodes<b>${s.total_episodes || 'N/A'}</b></div>
-          <div class="chip">Language<b>${esc(s.language || 'N/A')}</b></div>
-          <div class="chip">Extra Episodes<b>${s.extra_episodes || 0}</b></div>
-        </div></div></div>
+  const chips = [
+    ['Total Episodes', s.total_episodes || 'N/A'], ['Language', s.language || 'N/A'],
+    ['Status', s.status || 'N/A'], ['Plays', s.plays || 'N/A'], ['Extra Episodes', s.extra_episodes || 0],
+  ].map(([k, v]) => `<div class="chip">${k}<b>${esc(v)}</b></div>`).join('');
+  $('sbody').innerHTML = `<div class="hero">${posterHTML(s)}
+    <div class="hinfo"><h2>${esc(s.title)}</h2><div class="chips">${chips}</div></div></div>
     <p class="desc">${esc(s.description || '')}</p>`;
-  sheet.classList.add('show'); overlay.classList.add('show');
-  if (tg) { tg.BackButton.show(); tg.HapticFeedback && tg.HapticFeedback.impactOccurred('light'); }
+  wireImages($('sbody'));
+  sheet.classList.add('show'); overlay.classList.add('show'); updateBack();
+  if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
 }
-function closeSheet() {
-  sheet.classList.remove('show'); overlay.classList.remove('show');
-  if (tg) tg.BackButton.hide();
-}
+function closeSheet() { sheet.classList.remove('show'); overlay.classList.remove('show'); updateBack(); }
 overlay.addEventListener('click', closeSheet);
-if (tg) tg.BackButton.onClick(closeSheet);
 
 // Contact -> opens the bot chat with this story attached ("You can now chat")
-el('contact').addEventListener('click', () => {
+$('contact').addEventListener('click', () => {
   if (!current || !BOT) return;
   const link = `https://t.me/${BOT}?start=contact_${current.key}`;
   if (tg && tg.openTelegramLink) { tg.openTelegramLink(link); setTimeout(() => tg.close(), 250); }
   else window.location.href = link;
 });
 
-loadFirst();
+// ---------------------------------------------------------------- refresh: pull down + every 20 s
+async function refreshAll() {
+  await Promise.all([loadHome(), allGrid.silent(), $('listView').hidden ? null : listGrid.silent()]);
+}
+setInterval(() => { if (!document.hidden && !sheet.classList.contains('show')) refreshAll(); }, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+
+let pullY = null; const ptr = $('ptr');
+addEventListener('touchstart', e => { pullY = (scrollY <= 0 && !sheet.classList.contains('show')) ? e.touches[0].clientY : null; }, { passive: true });
+addEventListener('touchmove', e => {
+  if (pullY == null) return;
+  const dy = e.touches[0].clientY - pullY;
+  if (dy > 0) { ptr.style.opacity = Math.min(dy / 80, 1); ptr.style.transform = `translateY(${Math.min(dy, 90) / 2}px)`; }
+}, { passive: true });
+addEventListener('touchend', async e => {
+  if (pullY == null) return;
+  const dy = e.changedTouches[0].clientY - pullY; pullY = null;
+  if (dy > 80) { ptr.style.opacity = 1; await refreshAll(); }
+  ptr.style.opacity = 0; ptr.style.transform = '';
+}, { passive: true });
+
+// ---------------------------------------------------------------- start
+(async () => {
+  document.querySelectorAll('.hrow').forEach(r => { r.innerHTML = '<div class="skc"></div>'.repeat(3); });
+  await loadHome();
+  document.querySelectorAll('.hrow .skc').forEach(n => n.remove());
+  await allGrid.more();
+})();
 </script>
 </body>
 </html>
