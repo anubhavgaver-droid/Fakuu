@@ -109,3 +109,29 @@ async def map_admin_message(admin_msg_id: int, user_id: int):
 async def get_relay_target(admin_msg_id: int):
     doc = await relay_col.find_one({"admin_msg_id": admin_msg_id})
     return doc["user_id"] if doc else None
+
+
+# ---------------- browsing / mini app
+def _title_filter(q: str | None) -> dict:
+    q = (q or "").strip()
+    return {"title": {"$regex": re.escape(q), "$options": "i"}} if q else {}
+
+
+async def count_stories(q: str | None = None) -> int:
+    return await stories_col.count_documents(_title_filter(q))
+
+
+async def list_stories(skip: int = 0, limit: int = 10, q: str | None = None):
+    """Newest fetched stories first."""
+    cur = stories_col.find(_title_filter(q)).sort("_id", -1).skip(skip).limit(limit)
+    items = await cur.to_list(length=limit)
+    for it in items:
+        it["key"] = it.get("key") or story_key(it["title"])
+    return items
+
+
+async def ensure_keys():
+    """Older saved stories may not have a short key yet -> add it once (safe to run on every start)."""
+    async for doc in stories_col.find({"key": {"$exists": False}}, {"title": 1}):
+        await stories_col.update_one({"_id": doc["_id"]}, {"$set": {"key": story_key(doc["title"])}})
+    await stories_col.create_index("key")
