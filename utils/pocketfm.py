@@ -250,7 +250,11 @@ def _to_int(s: str) -> int:
 
 
 def _episodes_from(raw: str, text: str) -> int:
-    # 1) JSON / JSON-LD keys, e.g. {"name":"Insta Millionaire","numberOfEpisodes":1384}
+    # 1) "Total Episodes 50" in the show's own Quick Facts (most specific to this show)
+    m = re.search(r"Total\s+Episodes\W{0,6}(\d[\d,]*)", text, flags=re.I)
+    if m:
+        return _to_int(m.group(1))
+    # 2) JSON / JSON-LD keys, e.g. {"name":"Insta Millionaire","numberOfEpisodes":1384}
     m = re.search(
         r'"(?:numberOfEpisodes|total_?episodes|episode_?count|episodes_?count|nepisodes|total_?stories)"\s*:\s*"?(\d+)',
         raw,
@@ -258,16 +262,11 @@ def _episodes_from(raw: str, text: str) -> int:
     )
     if m:
         return int(m.group(1))
-    # 2) "Total Episodes: 1384"
-    m = re.search(r"Total\s+Episodes\W{0,6}(\d[\d,]*)", text, flags=re.I)
-    if m:
-        return _to_int(m.group(1))
     # 3) "1,384 episodes"
     m = re.search(r"(\d[\d,]*)\s*\+?\s*(?:Episodes?|एपिसोड)\b", text, flags=re.I)
     if m:
         return _to_int(m.group(1))
     return 0
-
 
 
 def _status_from(text: str) -> str:
@@ -325,6 +324,35 @@ def _native_title(raw_title: str) -> str:
     return ""
 
 
+
+_CUT = re.compile(r"Recommended Shows|More in [A-Z]|Popular on Pocket FM|You may also like|Reviews\s+\d+ reviews?", re.I)
+
+
+def _main_text(text: str) -> str:
+    """Only the show's own part of the page (cut before 'Recommended Shows' etc.), so facts of other shows never leak in."""
+    m = _CUT.search(text)
+    return text[: m.start()] if m else text
+
+
+def _full_synopsis(lines_text: str, og_desc: str) -> str:
+    """og:description is cut with '...'. If the page body holds the same text in full, use that."""
+    og = re.sub(r"\s+", " ", og_desc or "").strip()
+    if not og or not (og.endswith("...") or og.endswith("…")):
+        return og
+    head = og.rstrip(".… ")[:40]
+    best = ""
+    for line in _main_text(lines_text).splitlines():
+        line = re.sub(r"\s+", " ", line).strip()
+        if len(line) > len(best) and len(line) > len(og) - 5 and head and line.startswith(head):
+            best = line
+    return best or og
+
+
+def _duration_from(text: str) -> str:
+    m = re.search(r"Average Duration\s*(?:Approx\.?\s*)?([\w. ]{3,40}?)(?=\s+(?:Genre|Status|Audience|Total|Plays|Age)\b|\n|$)", text)
+    return m.group(1).strip() if m else ""
+
+
 def _clean_title(t: str, fallback: str) -> str:
     t = html.unescape(t or "").strip()
     t = t.split("|")[0]                      # "Khamosh Baazigar | Audio Series on Pocket FM"
@@ -342,21 +370,24 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
     raw_title = html.unescape(og_title.get("content", ""))
     desc = (html.unescape(og_desc["content"].strip()) if og_desc and og_desc.get("content")
             else "Pocket FM Audio Story")
+    text = _main_text(soup.get_text(" "))
+    desc = _full_synopsis(soup.get_text("\n"), desc)
     return {
         "match_title": raw_title,
         "match_text": f"{raw_title} {desc}",
         "native_title": _native_title(raw_title),
-        "rating": _rating_from(soup.get_text(" ")),
-        "author": _author_from(soup.get_text(" ")),
-        "genre": _genre_from(soup.get_text(" ")),
+        "rating": _rating_from(text),
+        "author": _author_from(text),
+        "genre": _genre_from(text),
+        "duration": _duration_from(text),
         "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": og_image["content"].strip() if og_image and og_image.get("content") else None,
-        "description": desc[:600],
-        "total_episodes": _episodes_from(page, soup.get_text(" ")),
-        "language": _detect_language(page, soup.get_text(" "), raw_title, desc),
-        "status": _status_from(soup.get_text(" ")),
-        "plays": _plays_from(soup.get_text(" "))[0],
-        "plays_n": _plays_from(soup.get_text(" "))[1],
+        "description": desc[:1800],
+        "total_episodes": _episodes_from(page, text),
+        "language": _detect_language(page, text, raw_title, desc),
+        "status": _status_from(text),
+        "plays": _plays_from(text)[0],
+        "plays_n": _plays_from(text)[1],
         "extra_episodes": 0,
         "url": story_url,
     }
@@ -370,21 +401,27 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
         return None
     imgs = re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", md)
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
+    text = _main_text(md)
+    desc = _full_synopsis(md, "")
+    if not desc:  # longest paragraph in the show's own part = the synopsis
+        paras = [re.sub(r"\s+", " ", x).strip() for x in text.split("\n") if len(x.strip()) > 120]
+        desc = max(paras, key=len) if paras else "Pocket FM Audio Story"
     return {
         "match_title": html.unescape(raw_title),
-        "match_text": html.unescape(raw_title) + " " + md[:1500],
+        "match_text": html.unescape(raw_title) + " " + desc,
         "native_title": _native_title(raw_title),
-        "rating": _rating_from(md),
-        "author": _author_from(md),
-        "genre": _genre_from(md),
+        "rating": _rating_from(text),
+        "author": _author_from(text),
+        "genre": _genre_from(text),
+        "duration": _duration_from(text),
         "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": photo,
-        "description": "Pocket FM Audio Story",
-        "total_episodes": _episodes_from(md, md),
-        "language": _detect_language(md, md, raw_title, ""),
-        "status": _status_from(md),
-        "plays": _plays_from(md)[0],
-        "plays_n": _plays_from(md)[1],
+        "description": desc[:1800],
+        "total_episodes": _episodes_from(md, text),
+        "language": _detect_language(md, text, raw_title, desc),
+        "status": _status_from(text),
+        "plays": _plays_from(text)[0],
+        "plays_n": _plays_from(text)[1],
         "extra_episodes": 0,
         "url": story_url,
     }
