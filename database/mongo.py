@@ -15,6 +15,7 @@ chats_col = db["active_chats"]
 relay_col = db["relay_map"]
 groups_col = db["group_settings"]
 delete_col = db["delete_queue"]
+settings_col = db["bot_settings"]
 
 
 def story_key(title: str) -> str:
@@ -222,3 +223,13 @@ async def pop_due_delete_jobs(limit: int = 50):
     if jobs:
         await delete_col.delete_many({"_id": {"$in": [j["_id"] for j in jobs]}})
     return jobs
+
+
+# ---------------- global bot settings (e.g. rich cards on/off)
+async def get_bot_setting(name: str, default=None):
+    doc = await settings_col.find_one({"_id": "global"}) or {}
+    return doc.get(name, default)
+
+
+async def set_bot_setting(name: str, value):
+    await settings_col.update_one({"_id": "global"}, {"$set": {name: value}}, upsert=True)
