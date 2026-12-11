@@ -26,11 +26,15 @@ async def get_cached_story(query: str):
     q = re.escape(query.strip())
     if not q:
         return None
-    return await stories_col.find_one(
-        {"title": {"$regex": f"^{q}$", "$options": "i"}}
-    ) or await stories_col.find_one(
-        {"title": {"$regex": q, "$options": "i"}}
-    )
+    for flt in (
+        {"title": {"$regex": f"^{q}$", "$options": "i"}},      # exact title
+        {"aliases": {"$regex": f"^{q}$", "$options": "i"}},    # a name people typed before for this story
+        {"title": {"$regex": q, "$options": "i"}},             # part of a title
+    ):
+        doc = await stories_col.find_one(flt)
+        if doc:
+            return doc
+    return None
 
 
 async def get_story_by_key(key: str):
@@ -42,17 +46,17 @@ def _next_refresh_ts() -> float:
     return time.time() + random.uniform(36, 48) * 3600
 
 
-async def save_story(story: dict):
+async def save_story(story: dict, alias: str | None = None):
     story = dict(story)
     story["key"] = story_key(story["title"])
     story["next_refresh"] = _next_refresh_ts()
     story["feed_only"] = False  # fetched for a user -> belongs in "All stories"
     extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the admin already set
-    await stories_col.update_one(
-        {"key": story["key"]},
-        {"$set": story, "$setOnInsert": {"extra_episodes": extra}},
-        upsert=True,
-    )
+    update = {"$set": story, "$setOnInsert": {"extra_episodes": extra}}
+    alias = re.sub(r"\s+", " ", (alias or "").strip().lower())
+    if alias and alias != story["title"].strip().lower() and "pocketfm.com" not in alias and len(alias) <= 80:
+        update["$addToSet"] = {"aliases": alias}   # e.g. "yakshini ek dayan" -> the show "Yakshini"
+    await stories_col.update_one({"key": story["key"]}, update, upsert=True)
 
 
 async def get_due_stories(limit: int = 5):
@@ -75,7 +79,7 @@ async def apply_refresh(old: dict, new: dict | None):
     fields = {"next_refresh": _next_refresh_ts()}
     if new.get("total_episodes"):
         fields["total_episodes"] = new["total_episodes"]
-    for k in ("language", "photo", "description", "status", "plays", "plays_n"):
+    for k in ("language", "photo", "description", "status", "plays", "plays_n", "rating", "author", "genre", "native_title"):
         if new.get(k):
             fields[k] = new[k]
     await stories_col.update_one({"key": old["key"]}, {"$set": fields})
@@ -165,9 +169,14 @@ async def mark_user_fetched(key: str):
 
 
 async def all_titles(limit: int = 5000):
-    """(key, title) of every stored story — used for instant fuzzy matching in groups."""
-    cur = stories_col.find({}, {"title": 1, "key": 1}).limit(limit)
-    return [(d.get("key") or story_key(d["title"]), d["title"]) async for d in cur]
+    """(key, name) for every stored story title AND every alias people typed for it."""
+    cur = stories_col.find({}, {"title": 1, "key": 1, "aliases": 1}).limit(limit)
+    out = []
+    async for d in cur:
+        key = d.get("key") or story_key(d["title"])
+        out.append((key, d["title"]))
+        out.extend((key, a) for a in d.get("aliases", []))
+    return out
 
 
 # ---------------- Pocket FM feed (trending / new / completed)
