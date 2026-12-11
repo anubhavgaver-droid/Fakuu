@@ -9,3 +9,8 @@ DB_NAME = os.environ.get("DB_NAME", "pocketfm_bot")
 
 ADMIN = int(os.environ.get("ADMIN", "123456789"))
 PORT = int(os.environ.get("PORT", "10000"))
+
+# Public https URL of this service (Render sets RENDER_EXTERNAL_URL automatically; you can override with APP_URL)
+APP_URL = (os.environ.get("APP_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+# Telegram Mini Apps must be served over https
+MINI_APP_URL = f"{APP_URL}/app" if APP_URL.startswith("https://") else ""

@@ -5,9 +5,13 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 from pyrogram import Client
+from pyrogram.types import BotCommand
 
 from info import API_ID, API_HASH, BOT_TOKEN, PORT
 from utils.refresher import refresh_loop
+from utils import state
+from database.mongo import ensure_keys
+from web import router as web_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,7 +31,23 @@ bot = Client(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await bot.start()
-    logging.getLogger("bot").info("Bot started")
+    log = logging.getLogger("bot")
+    log.info("Bot started")
+    me = await bot.get_me()
+    state.bot_username = me.username
+    try:
+        await ensure_keys()
+    except Exception:
+        log.exception("ensure_keys failed")
+    try:  # the bot registers its own command menu automatically
+        await bot.set_bot_commands([
+            BotCommand("start", "Start the bot"),
+            BotCommand("allstories", "View all stories"),
+            BotCommand("miniapp", "Open Mini App"),
+            BotCommand("end", "End chat"),
+        ])
+    except Exception:
+        log.exception("set_bot_commands failed")
     refresher = asyncio.create_task(refresh_loop())
     try:
         yield
@@ -37,6 +57,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(web_router)
 
 
 @app.api_route("/", methods=["GET", "HEAD"])

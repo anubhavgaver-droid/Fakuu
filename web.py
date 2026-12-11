@@ -1,0 +1,68 @@
+import asyncio
+import hashlib
+import hmac
+import logging
+import time
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import HTMLResponse
+
+from info import BOT_TOKEN
+from database.mongo import count_stories, list_stories
+from utils import state
+
+log = logging.getLogger("web")
+router = APIRouter()
+
+INDEX_HTML = Path(__file__).parent / "webapp" / "index.html"
+
+
+def verify_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> bool:
+    """Validate Telegram Mini App initData (HMAC) so only real Telegram users can read the API."""
+    try:
+        data = dict(parse_qsl(init_data, keep_blank_values=True))
+        recv_hash = data.pop("hash", None)
+        if not recv_hash:
+            return False
+        check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+        secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+        calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calc, recv_hash):
+            return False
+        return time.time() - int(data.get("auth_date", "0")) <= max_age
+    except Exception:
+        return False
+
+
+@router.get("/app", response_class=HTMLResponse)
+async def mini_app():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/stories")
+async def api_stories(skip: int = 0, limit: int = 24, q: str = "", x_init_data: str = Header(default="")):
+    if not verify_init_data(x_init_data, BOT_TOKEN):
+        raise HTTPException(status_code=401, detail="Open this app from Telegram.")
+    skip = max(skip, 0)
+    limit = min(max(limit, 1), 120)
+    q = q.strip()[:80]
+    total, items = await asyncio.gather(count_stories(q), list_stories(skip, limit, q))
+    return {
+        "total": total,
+        "bot": state.bot_username,
+        "stories": [
+            {
+                "key": it["key"],
+                "title": it["title"],
+                "photo": it.get("photo"),
+                "description": it.get("description", ""),
+                "total_episodes": it.get("total_episodes") or 0,
+                "extra_episodes": it.get("extra_episodes", 0),
+                "language": it.get("language") or "",
+            }
+            for it in items
+        ],
+    }
