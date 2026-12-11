@@ -216,7 +216,7 @@ async function apiGet(path) {
 
 // ---------------------------------------------------------------- keyed DOM sync (no flicker)
 // Existing elements are kept, moved only if the order changed, and rebuilt only if their data changed.
-const sig = it => [it.title, it.photo, it.total_episodes, it.extra_episodes, it.language, it.status, it.plays, it.description].join('|');
+const sig = it => [it.title, it.photo, it.total_episodes, it.regular_episodes, it.extra_episodes, it.language, it.status, it.plays, it.rating, it.author, it.genre, it.description].join('|');
 
 function sync(container, items, create, patch, usePos) {
   const existing = new Map();
@@ -441,11 +441,15 @@ function openSheet(key) {
   const s = store.get(key); if (!s) return;
   current = s;
   const chips = [
-    ['Total Episodes', s.total_episodes || 'N/A'], ['Language', s.language || 'N/A'],
-    ['Status', s.status || 'N/A'], ['Plays', s.plays || 'N/A'], ['Extra Episodes', s.extra_episodes || 0],
+    ['Language', s.language || 'N/A'], ['Regular Episodes', s.regular_episodes || 'N/A'],
+    ['Extra Episodes', s.extra_episodes || 0], ['Total Episodes', s.total_episodes || 'N/A'],
+    ['Plays', s.plays || 'N/A'], ['Rating', s.rating || 'N/A'],
+    ['Author', s.author || 'N/A'], ['Genre', s.genre || 'N/A'], ['Status', s.status || 'N/A'],
   ].map(([k, v]) => `<div class="chip">${k}<b>${esc(v)}</b></div>`).join('');
+  const native = s.native_title ? ` <span style="color:var(--muted);font-weight:600">| ${esc(s.native_title)}</span>` : '';
   $('sbody').innerHTML = `<div class="hero">${posterHTML(s)}
-    <div class="hinfo"><h2>${esc(s.title)}</h2><div class="chips">${chips}</div></div></div>
+    <div class="hinfo"><h2>${esc(s.title)}${native}</h2></div></div>
+    <div class="chips" style="margin-top:14px">${chips}</div>
     <p class="desc">${esc(s.description || '')}</p>`;
   wireImages($('sbody'));
   sheet.classList.add('show'); overlay.classList.add('show'); updateBack();
