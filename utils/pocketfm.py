@@ -291,6 +291,40 @@ def _plays_from(text: str) -> tuple[str, float]:
     return f"{m.group(1)}{unit}", val * mult
 
 
+
+def _rating_from(text: str) -> str:
+    """'Audience Rating ... 4.8(143)' -> '4.8 (143 reviews)'"""
+    m = re.search(r"Audience Rating\s*(?:Star icon\s*)*([0-5](?:\.\d)?)\s*\(\s*([\d.,]+\s*[KkMm]?)\s*\)", text)
+    if m:
+        return f"{m.group(1)} ({m.group(2).replace(' ', '')} reviews)"
+    m = re.search(r"Audience Rating\s*(?:Star icon\s*)*([0-5](?:\.\d)?)\s*/\s*5", text) \
+        or re.search(r"Audience Rating\s*(?:Star icon\s*)*([0-5](?:\.\d)?)\b", text)
+    return m.group(1) if m else ""
+
+
+def _author_from(text: str) -> str:
+    m = re.search(r"Original Author\s*(.+?)(?=\s+Loading|\s+Episodes|\s+Reviews|\s+Add to|\s+Show|\n|$)", text)
+    a = m.group(1).strip(" -:|") if m else ""
+    return a[:40]
+
+
+def _genre_from(text: str) -> str:
+    m = re.search(
+        r"\bGenre\s+([A-Za-z][A-Za-z &'/-]{1,30}?)(?=\s+(?:Plays|Audience|Episodes|Status|Average|Age|Original|Total)\b|\n|$)",
+        text,
+    )
+    return m.group(1).strip() if m else ""
+
+
+def _native_title(raw_title: str) -> str:
+    """'Yakshini | यक्षिणी | Author - X'  ->  'यक्षिणी'"""
+    for part in html.unescape(raw_title or "").split("|"):
+        part = part.strip()
+        if INDIC_RE.search(part) and not re.match(r"(?i)author", part):
+            return part[:60]
+    return ""
+
+
 def _clean_title(t: str, fallback: str) -> str:
     t = html.unescape(t or "").strip()
     t = t.split("|")[0]                      # "Khamosh Baazigar | Audio Series on Pocket FM"
@@ -310,9 +344,14 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
             else "Pocket FM Audio Story")
     return {
         "match_title": raw_title,
+        "match_text": f"{raw_title} {desc}",
+        "native_title": _native_title(raw_title),
+        "rating": _rating_from(soup.get_text(" ")),
+        "author": _author_from(soup.get_text(" ")),
+        "genre": _genre_from(soup.get_text(" ")),
         "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": og_image["content"].strip() if og_image and og_image.get("content") else None,
-        "description": desc[:400],
+        "description": desc[:600],
         "total_episodes": _episodes_from(page, soup.get_text(" ")),
         "language": _detect_language(page, soup.get_text(" "), raw_title, desc),
         "status": _status_from(soup.get_text(" ")),
@@ -333,6 +372,11 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
     return {
         "match_title": html.unescape(raw_title),
+        "match_text": html.unescape(raw_title) + " " + md[:1500],
+        "native_title": _native_title(raw_title),
+        "rating": _rating_from(md),
+        "author": _author_from(md),
+        "genre": _genre_from(md),
         "title": _english_title(_clean_title(raw_title, q), story_url),
         "photo": photo,
         "description": "Pocket FM Audio Story",
@@ -354,18 +398,28 @@ def _words(t: str) -> list[str]:
     return re.findall(r"[a-z0-9\u0900-\u097f]+", t.lower())
 
 
-def match_score(query: str, title: str) -> float:
-    """0..1 — how well a Pocket FM page title matches what the user typed (typo tolerant)."""
+def _cov(qw: list[str], tw: list[str]) -> float:
+    if not qw or not tw:
+        return 0.0
+    hit = sum(any(SequenceMatcher(None, w, x).ratio() >= 0.8 for x in tw) for w in qw)
+    return hit / len(qw)
+
+
+def match_score(query: str, title: str, extra: str = "") -> float:
+    """0..1 — how well a Pocket FM page matches what the user typed (typo tolerant).
+    `extra` is the synopsis/subtitle text: 'Yakshini ek dayan' matches the show 'Yakshini'
+    because 'Ek Dayan' is part of its description."""
     qw, tw = _words(query), _words(title)
     if not qw or not tw:
         return 0.0
-
-    def hit(w: str) -> bool:
-        return any(SequenceMatcher(None, w, x).ratio() >= 0.8 for x in tw)
-
-    cov = sum(hit(w) for w in qw) / len(qw)
+    cov = _cov(qw, tw)
     seq = SequenceMatcher(None, " ".join(qw), " ".join(tw)).ratio()
-    return 0.6 * cov + 0.4 * seq
+    score = 0.6 * cov + 0.4 * seq
+    if extra and cov > 0:
+        cov_all = _cov(qw, tw + _words(extra))
+        if cov_all >= 0.99:                       # every typed word is found in title + synopsis
+            score = max(score, 0.6 + 0.35 * cov)
+    return score
 
 
 async def _fetch_show(session, story_url: str, q: str) -> dict | None:
@@ -392,45 +446,63 @@ async def search_pocketfm(query: str, min_score: float | None = None) -> dict | 
         if direct:
             story = await _fetch_show(session, direct, q)
             if story:
-                story.pop("match_title", None)
+                for k in ("match_title", "match_text"):
+                    story.pop(k, None)
             return story
 
         threshold = min_score if min_score is not None else MATCH_THRESHOLD
         checked: set[str] = set()
-        best_score, best_story = 0.0, None
+        best = (0.0, 0.0, None)  # (score, plays, story)
 
-        async for name, urls in _engine_results(session, q):
-            # check the most promising candidates of this engine against the REAL page title
-            def slug_score(u: str) -> float:
-                parts = u.split("/show/")[-1].split("/")
-                return SequenceMatcher(None, _slugify(q), parts[0]).ratio() if len(parts) > 1 else 0.0
+        words = _words(q)
+        sub_queries = [q]
+        if len(words) >= 3:
+            sub_queries.append(" ".join(words[:2]))
+        if len(words) >= 2 and len(words[0]) >= 4:
+            sub_queries.append(words[0])
 
-            for u in sorted(urls, key=slug_score, reverse=True)[:6]:
-                if u in checked or len(checked) >= 10:
-                    continue
-                checked.add(u)
-                story = await _fetch_show(session, u, q)
-                if not story:
-                    continue
-                slug_words = u.split("/show/")[-1].split("/")[0].replace("-", " ")
-                sc = max(
-                    match_score(v, t)
-                    for v in variants
-                    for t in (story.get("match_title") or story["title"], story["title"], slug_words)
-                )
-                log.info("candidate %s title=%r score=%.2f", u, story["title"], sc)
-                LAST_DIAG.append(f"candidate '{story['title']}' score {sc:.2f}")
-                if sc > best_score:
-                    best_score, best_story = sc, story
-                if sc >= 0.9:  # near-perfect match, stop early
+        def slug_score(u: str) -> float:
+            parts = u.split("/show/")[-1].split("/")
+            return SequenceMatcher(None, _slugify(q), parts[0]).ratio() if len(parts) > 1 else 0.0
+
+        done = False
+        for sub in dict.fromkeys(sub_queries):          # full query first, then broader ones
+            async for name, urls in _engine_results(session, sub):
+                for u in sorted(urls, key=slug_score, reverse=True)[:6]:
+                    if u in checked or len(checked) >= 14:
+                        continue
+                    checked.add(u)
+                    story = await _fetch_show(session, u, q)
+                    if not story:
+                        continue
+                    slug_words = u.split("/show/")[-1].split("/")[0].replace("-", " ")
+                    extra = story.get("match_text", "")
+                    sc = max(
+                        match_score(v, t, extra)
+                        for v in variants
+                        for t in (story.get("match_title") or story["title"], story["title"], slug_words)
+                    )
+                    log.info("candidate %s title=%r score=%.2f", u, story["title"], sc)
+                    LAST_DIAG.append(f"candidate '{story['title']}' score {sc:.2f}")
+                    plays = story.get("plays_n", 0.0)
+                    # better score wins; for (almost) equal scores the more popular version wins
+                    if sc > best[0] + 0.03 or (abs(sc - best[0]) <= 0.03 and plays > best[1]):
+                        best = (max(sc, best[0]) if abs(sc - best[0]) <= 0.03 else sc, plays, story)
+                # look at every candidate of this engine first (several shows share a name), then decide
+                if best[0] >= 0.9 or (best[0] >= threshold and len(checked) >= 4):
+                    done = True
                     break
-            if best_score >= threshold and (best_score >= 0.9 or len(checked) >= 4):
+            if done:
                 break
 
+        best_score, _, best_story = best
         if best_story and best_score >= threshold:
-            best_story.pop("match_title", None)
+            for k in ("match_title", "match_text"):
+                best_story.pop(k, None)
             return best_story
 
+        if best_story:
+            LAST_DIAG.append(f"best: '{best_story['title']}' {best_score:.2f} (needs {threshold:.2f})")
         log.warning("No good match for %r (best %.2f) | %s", q, best_score, LAST_DIAG)
         return None
 
@@ -451,7 +523,8 @@ async def refresh_story(story: dict) -> dict | None:
     async with aiohttp.ClientSession(headers=HEADERS) as session:
         new = await _fetch_show(session, url, story.get("title", ""))
     if new:
-        new.pop("match_title", None)
+        for k in ("match_title", "match_text"):
+            new.pop(k, None)
     return new
 
 
@@ -526,5 +599,6 @@ async def fetch_story_from_url(url: str, title_hint: str = "") -> dict | None:
     async with aiohttp.ClientSession(headers=HEADERS) as session:
         story = await _fetch_show(session, url, title_hint)
     if story:
-        story.pop("match_title", None)
+        for k in ("match_title", "match_text"):
+            story.pop(k, None)
     return story
