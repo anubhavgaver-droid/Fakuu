@@ -5,7 +5,8 @@ from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
 
 from info import ADMIN, MINI_APP_URL
-from database.mongo import count_stories, list_stories, get_story_by_key
+from database.mongo import count_stories, list_stories, get_story_by_key, get_group_settings
+from utils.autodelete import schedule_delete
 from utils.cards import send_story_card, miniapp_button, get_bot_username
 
 log = logging.getLogger("browse")
@@ -83,7 +84,12 @@ async def story_cb(client: Client, query: CallbackQuery):
     if not story:
         await query.answer("Story not found.", show_alert=True)
         return
-    await send_story_card(client, query.message.chat.id, story, is_admin=(query.from_user.id == ADMIN))
+    chat_id = query.message.chat.id
+    card = await send_story_card(client, chat_id, story, is_admin=(query.from_user.id == ADMIN))
+    if card and chat_id < 0:
+        delay = (await get_group_settings(chat_id))["delete_after"]
+        if delay:
+            await schedule_delete(chat_id, [card.id], delay)
     await query.answer()
 
 

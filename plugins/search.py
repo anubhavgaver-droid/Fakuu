@@ -5,6 +5,7 @@ import re
 import time
 
 from pyrogram import Client, filters
+from pyrogram.enums import ChatAction
 from pyrogram.types import InlineKeyboardMarkup, CallbackQuery, Message
 
 from info import ADMIN, MINI_APP_URL
@@ -13,10 +14,14 @@ from database.mongo import (
     get_story_by_key,
     save_story,
     update_extra_episodes,
+    mark_user_fetched,
+    get_group_settings,
 )
 from utils.pocketfm import search_pocketfm, debug_search, to_english, LAST_DIAG
 from utils.chat import start_chat
 from utils.cards import ALL_COMMANDS, send_story_card, miniapp_button, get_bot_username
+from utils.autodelete import schedule_delete
+from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
 
@@ -29,6 +34,8 @@ async def find_cached(text: str):
         en = to_english(text)
         if en != text:
             story = await get_cached_story(en)
+    if story and story.get("feed_only"):
+        await mark_user_fetched(story["key"])  # now it belongs in "All stories"
     return story
 
 
@@ -126,7 +133,7 @@ async def handle_text(client: Client, message: Message):
         await message.reply_text("⚠️ Something went wrong. Please try again in a moment.")
 
 
-# ---------------------------------------------------------------- group search
+# ---------------------------------------------------------------- group search (story names only)
 GROUP_COOLDOWN = 10  # seconds per user
 _LAST_GROUP_SEARCH: dict[int, float] = {}
 
@@ -139,37 +146,89 @@ async def _delete_later(msg: Message, seconds: int):
         pass
 
 
+async def _typing(client: Client, chat_id: int, stop: asyncio.Event):
+    """Shows 'typing...' while we look silently, so normal chat never gets a 'Searching' message."""
+    while not stop.is_set():
+        try:
+            await client.send_chat_action(chat_id, ChatAction.TYPING)
+        except Exception:
+            return
+        try:
+            await asyncio.wait_for(stop.wait(), 4)
+        except asyncio.TimeoutError:
+            pass
+
+
 @Client.on_message(filters.group & filters.text & ~filters.command(ALL_COMMANDS) & ~filters.bot)
 async def handle_group_text(client: Client, message: Message):
     if not message.from_user:
         return
     text = (message.text or "").strip()
+    chat_id = message.chat.id
+    user_id = message.from_user.id
     is_link = "pocketfm.com/show/" in text
-    # ignore normal chit-chat: too short/long or multi-line
+
+    # --- cheap checks first (no database, no web) ---
     if not is_link and (len(text) < 3 or len(text) > 60 or "\n" in text):
         return
+    replied = message.reply_to_message
+    replied_to_other = bool(replied and replied.from_user and not replied.from_user.is_bot)
 
-    user_id = message.from_user.id
+    settings = await get_group_settings(chat_id)
+    if not settings["enabled"]:
+        return
+
+    # --- decide: is this really a story search? ---
+    known_key = None if is_link else await known_story_key(text)   # instant: a title we already know
+    if known_key:
+        mode = "known"
+    elif is_link:
+        mode = "link"
+    elif looks_like_story_query(text, replied_to_other) and group_search_allowed(chat_id):
+        mode = "unknown"       # looks like a title we haven't seen: verify silently on the web
+    else:
+        return                 # normal chat -> the bot stays completely quiet
+
     now = time.time()
     if now - _LAST_GROUP_SEARCH.get(user_id, 0) < GROUP_COOLDOWN:
         return
     _LAST_GROUP_SEARCH[user_id] = now
 
-    log.info("Group search in %s from %s: %r", message.chat.id, user_id, text)
+    log.info("Group search (%s) in %s from %s: %r", mode, chat_id, user_id, text)
     shown = text if len(text) <= 60 else text[:57] + "..."
     status = None
+    stop = asyncio.Event()
+    typing_task = None
     try:
-        status = await message.reply_text(f"🔍 Searching **{shown}** ...")
-        story = await find_cached(text)
+        if mode in ("known", "link"):
+            # a real story search -> now it is fine to show "Searching..."
+            status = await message.reply_text(f"🔍 Searching **{shown}** ...")
+        else:
+            typing_task = asyncio.create_task(_typing(client, chat_id, stop))
+
+        story = None
+        if mode == "known":
+            story = await get_story_by_key(known_key)
+            if story and story.get("feed_only"):
+                await mark_user_fetched(story["key"])
         if not story:
-            story = await search_pocketfm(text)
-            if not story:
+            found = await search_pocketfm(text, min_score=None if mode == "link" else 0.8)
+            if found:
+                await save_story(found)
+                invalidate_titles()
+                story = found
+
+        if not story:
+            if status:  # only a real search (known name / link) is allowed to answer "not found"
                 await status.edit_text("❌ Story not found. Please type the full, correct name.")
                 asyncio.create_task(_delete_later(status, 10))
-                return
-            await save_story(story)
-        await send_story_card(client, message.chat.id, story, reply_to=message)
-        await status.delete()
+            return
+
+        card = await send_story_card(client, chat_id, story, reply_to=message)
+        if status:
+            await status.delete()
+        if card and settings["delete_after"]:
+            await schedule_delete(chat_id, [card.id], settings["delete_after"])
     except Exception:
         log.exception("group search failed for %r", text)
         if status:
@@ -177,6 +236,10 @@ async def handle_group_text(client: Client, message: Message):
                 await status.delete()
             except Exception:
                 pass
+    finally:
+        stop.set()
+        if typing_task:
+            typing_task.cancel()
 
 
 # ---------------------------------------------------------------- admin: extra episodes
