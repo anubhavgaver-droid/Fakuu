@@ -43,16 +43,23 @@ async def mini_app():
 
 
 def _ser(it: dict) -> dict:
+    regular = int(it.get("total_episodes") or 0)
+    extra = int(it.get("extra_episodes") or 0)
     return {
         "key": it["key"],
         "title": it["title"],
+        "native_title": it.get("native_title") or "",
         "photo": it.get("photo"),
         "description": it.get("description", ""),
-        "total_episodes": it.get("total_episodes") or 0,
-        "extra_episodes": it.get("extra_episodes", 0),
+        "total_episodes": regular + extra,       # "Total Episodes" = Pocket FM count + extra episodes
+        "regular_episodes": regular,
+        "extra_episodes": extra,
         "language": it.get("language") or "",
         "status": it.get("status") or "",
         "plays": it.get("plays") or "",
+        "rating": it.get("rating") or "",
+        "author": it.get("author") or "",
+        "genre": it.get("genre") or "",
     }
 
 
