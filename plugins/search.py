@@ -122,7 +122,7 @@ async def handle_text(client: Client, message: Message):
                     msg += "\n\n[admin debug]\n" + "\n".join(LAST_DIAG[-14:])
                 await status.edit_text(msg)
                 return
-            await save_story(fetched)
+            await save_story(fetched, alias=text)
             story = fetched
 
         await status.delete()
@@ -214,7 +214,7 @@ async def handle_group_text(client: Client, message: Message):
         if not story:
             found = await search_pocketfm(text, min_score=None if mode == "link" else 0.8)
             if found:
-                await save_story(found)
+                await save_story(found, alias=text)
                 invalidate_titles()
                 story = found
 
