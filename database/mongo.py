@@ -13,6 +13,8 @@ db = client[DB_NAME]
 stories_col = db["pocketfm_stories"]
 chats_col = db["active_chats"]
 relay_col = db["relay_map"]
+groups_col = db["group_settings"]
+delete_col = db["delete_queue"]
 
 
 def story_key(title: str) -> str:
@@ -44,6 +46,7 @@ async def save_story(story: dict):
     story = dict(story)
     story["key"] = story_key(story["title"])
     story["next_refresh"] = _next_refresh_ts()
+    story["feed_only"] = False  # fetched for a user -> belongs in "All stories"
     extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the admin already set
     await stories_col.update_one(
         {"key": story["key"]},
@@ -57,6 +60,7 @@ async def get_due_stories(limit: int = 5):
     cur = stories_col.find(
         {
             "url": {"$exists": True},
+            "feed_only": {"$ne": True},
             "$or": [{"next_refresh": {"$lte": now}}, {"next_refresh": {"$exists": False}}],
         }
     ).limit(limit)
@@ -71,7 +75,7 @@ async def apply_refresh(old: dict, new: dict | None):
     fields = {"next_refresh": _next_refresh_ts()}
     if new.get("total_episodes"):
         fields["total_episodes"] = new["total_episodes"]
-    for k in ("language", "photo", "description"):
+    for k in ("language", "photo", "description", "status", "plays", "plays_n"):
         if new.get(k):
             fields[k] = new[k]
     await stories_col.update_one({"key": old["key"]}, {"$set": fields})
@@ -112,18 +116,34 @@ async def get_relay_target(admin_msg_id: int):
 
 
 # ---------------- browsing / mini app
-def _title_filter(q: str | None) -> dict:
+SECTIONS = {
+    # name: (extra filter, sort)
+    "all": ({"feed_only": {"$ne": True}}, [("_id", -1)]),
+    "banner": ({"sections.banner": {"$exists": True}}, [("sections.banner", 1)]),
+    "trending": ({"sections.trending": {"$exists": True}}, [("sections.trending", 1)]),
+    "new": ({"sections.new": {"$exists": True}}, [("sections.new", 1)]),
+    "completed": ({"status": "Completed"}, [("plays_n", -1)]),
+    "ongoing": ({"status": "Ongoing"}, [("_id", -1)]),
+}
+
+
+def _query(q: str | None, section: str | None):
+    flt, sort = SECTIONS.get(section or "all", SECTIONS["all"])
+    flt = dict(flt)
     q = (q or "").strip()
-    return {"title": {"$regex": re.escape(q), "$options": "i"}} if q else {}
+    if q:
+        flt = {"$and": [flt, {"title": {"$regex": re.escape(q), "$options": "i"}}]}
+    return flt, sort
 
 
-async def count_stories(q: str | None = None) -> int:
-    return await stories_col.count_documents(_title_filter(q))
+async def count_stories(q: str | None = None, section: str | None = None) -> int:
+    flt, _ = _query(q, section)
+    return await stories_col.count_documents(flt)
 
 
-async def list_stories(skip: int = 0, limit: int = 10, q: str | None = None):
-    """Newest fetched stories first."""
-    cur = stories_col.find(_title_filter(q)).sort("_id", -1).skip(skip).limit(limit)
+async def list_stories(skip: int = 0, limit: int = 10, q: str | None = None, section: str | None = None):
+    flt, sort = _query(q, section)
+    cur = stories_col.find(flt).sort(sort).skip(skip).limit(limit)
     items = await cur.to_list(length=limit)
     for it in items:
         it["key"] = it.get("key") or story_key(it["title"])
@@ -135,3 +155,61 @@ async def ensure_keys():
     async for doc in stories_col.find({"key": {"$exists": False}}, {"title": 1}):
         await stories_col.update_one({"_id": doc["_id"]}, {"$set": {"key": story_key(doc["title"])}})
     await stories_col.create_index("key")
+    await stories_col.create_index("status")
+    await stories_col.create_index("sections.trending")
+    await stories_col.create_index("sections.new")
+
+
+async def mark_user_fetched(key: str):
+    await stories_col.update_one({"key": key, "feed_only": True}, {"$set": {"feed_only": False}})
+
+
+async def all_titles(limit: int = 5000):
+    """(key, title) of every stored story — used for instant fuzzy matching in groups."""
+    cur = stories_col.find({}, {"title": 1, "key": 1}).limit(limit)
+    return [(d.get("key") or story_key(d["title"]), d["title"]) async for d in cur]
+
+
+# ---------------- Pocket FM feed (trending / new / completed)
+async def save_feed(entries: dict[str, dict]):
+    """entries: key -> {"story": {...}, "sections": {"trending": 3, "completed": 7}}"""
+    keys = list(entries.keys())
+    for key, e in entries.items():
+        story = dict(e["story"])
+        story["key"] = key
+        story["sections"] = e["sections"]
+        story["next_refresh"] = _next_refresh_ts()
+        story.pop("extra_episodes", None)
+        story.pop("feed_only", None)
+        await stories_col.update_one(
+            {"key": key},
+            {"$set": story, "$setOnInsert": {"extra_episodes": 0, "feed_only": True}},
+            upsert=True,
+        )
+    # stories that dropped out of every section: clear membership, delete the ones nobody asked for
+    await stories_col.update_many({"key": {"$nin": keys}, "sections": {"$exists": True}}, {"$set": {"sections": {}}})
+    await stories_col.delete_many({"feed_only": True, "sections": {}})
+
+
+# ---------------- group settings + auto delete
+DEFAULT_GROUP = {"delete_after": 0, "enabled": True}
+
+
+async def get_group_settings(chat_id: int) -> dict:
+    doc = await groups_col.find_one({"chat_id": chat_id}) or {}
+    return {**DEFAULT_GROUP, **{k: doc[k] for k in DEFAULT_GROUP if k in doc}}
+
+
+async def set_group_setting(chat_id: int, field: str, value):
+    await groups_col.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, field: value}}, upsert=True)
+
+
+async def add_delete_job(chat_id: int, message_ids: list[int], delay: int):
+    await delete_col.insert_one({"chat_id": chat_id, "ids": message_ids, "due": time.time() + delay})
+
+
+async def pop_due_delete_jobs(limit: int = 50):
+    jobs = await delete_col.find({"due": {"$lte": time.time()}}).limit(limit).to_list(length=limit)
+    if jobs:
+        await delete_col.delete_many({"_id": {"$in": [j["_id"] for j in jobs]}})
+    return jobs
