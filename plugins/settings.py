@@ -5,7 +5,8 @@ from pyrogram.enums import ChatMemberStatus
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
 
 from info import ADMIN
-from database.mongo import get_group_settings, set_group_setting
+from database.mongo import get_group_settings, set_group_setting, get_bot_setting, set_bot_setting
+from utils.cards import rich_enabled, invalidate_rich_flag
 
 log = logging.getLogger("settings")
 
@@ -72,3 +73,20 @@ async def settings_cb(client: Client, query: CallbackQuery):
     except Exception:
         pass
     await query.answer("Saved")
+
+
+@Client.on_message(filters.command("richcards"))
+async def richcards_cmd(client: Client, message: Message):
+    """Admin: switch the Rich Message card on/off without redeploying."""
+    if not message.from_user or message.from_user.id != ADMIN:
+        return
+    arg = message.command[1].lower() if len(message.command) > 1 else ""
+    if arg in ("on", "off"):
+        await set_bot_setting("rich_cards", arg == "on")
+        invalidate_rich_flag()
+    state = "ON ✅" if await rich_enabled() else "OFF ❌"
+    await message.reply_text(
+        f"Rich Message cards: **{state}**\n\n"
+        "/richcards on - bordered table card (Telegram rich message)\n"
+        "/richcards off - classic card"
+    )
