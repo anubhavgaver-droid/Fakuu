@@ -11,6 +11,7 @@ from info import API_ID, API_HASH, BOT_TOKEN, PORT
 from utils.refresher import refresh_loop
 from utils.feed import feed_loop
 from utils.autodelete import autodelete_loop
+from utils import showindex, apiprobe  # noqa: F401  (apiprobe installs Pocket FM's own search as a source)
 from utils import state
 from database.mongo import ensure_keys
 from web import router as web_router
@@ -55,6 +56,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(refresh_loop()),        # re-reads known stories every 36-48h
         asyncio.create_task(feed_loop()),           # trending / new / completed from the feed every 6h
         asyncio.create_task(autodelete_loop(bot)),  # deletes story cards after the group's timer
+        asyncio.create_task(showindex.flush_loop()),    # saves show links found on pages into the local index
+        asyncio.create_task(showindex.sitemap_loop()),  # reads Pocket FM's sitemap (if it has one) to index every show
     ]
     try:
         yield
