@@ -24,6 +24,16 @@ def story_key(title: str) -> str:
     return hashlib.md5(title.strip().lower().encode("utf-8")).hexdigest()[:12]
 
 
+_ID_IN_URL = re.compile(r"/show/(?:[^/]+/)?([a-f0-9]{40})", re.I)
+
+
+def key_for(story: dict) -> str:
+    """Key of a story: the first 12 characters of Pocket FM's own show id (unique per show and per language version);
+    stories added by hand (no url) fall back to a key made from the title."""
+    m = _ID_IN_URL.search(story.get("url") or "")
+    return m.group(1).lower()[:12] if m else story_key(story["title"])
+
+
 async def get_cached_story(query: str):
     q = re.escape(query.strip())
     if not q:
@@ -50,7 +60,8 @@ def _next_refresh_ts() -> float:
 
 async def save_story(story: dict, alias: str | None = None):
     story = dict(story)
-    story["key"] = story_key(story["title"])
+    existing = await stories_col.find_one({"url": story["url"]}, {"key": 1}) if story.get("url") else None
+    story["key"] = (existing or {}).get("key") or key_for(story)   # keep the key an older record already has
     story["next_refresh"] = _next_refresh_ts()
     story["feed_only"] = False  # fetched for a user -> belongs in "All stories"
     extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the owner already set
