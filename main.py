@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI):
             BotCommand("start", "Start the bot"),
             BotCommand("allstories", "View all stories"),
             BotCommand("miniapp", "Open Mini App"),
-            BotCommand("settings", "Group settings (admins)"),
+            BotCommand("settings", "Group settings (owner)"),
             BotCommand("end", "End chat"),
         ])
     except Exception:
