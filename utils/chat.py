@@ -1,8 +1,10 @@
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.types import InlineKeyboardMarkup
+
+from utils.buttons import btn
 
 from database.mongo import set_chat_session, get_story_by_key
 
-END_KB = InlineKeyboardMarkup([[InlineKeyboardButton("End Chat", callback_data="end_chat")]])
+END_KB = InlineKeyboardMarkup([[btn("End Chat", callback_data="end_chat", style="danger")]])
 
 
 async def start_chat(message, user_id: int, key: str):

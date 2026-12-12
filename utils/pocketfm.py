@@ -108,10 +108,10 @@ def _best_url(urls: list[str], q: str) -> str | None:
     return max(urls, key=score)
 
 
-async def _get(session, url: str, label: str = "", timeout: int = 10) -> str | None:
+async def _get(session, url: str, label: str = "", timeout: int = 10, headers: dict | None = None) -> str | None:
     label = label or url[:50]
     try:
-        async with session.get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+        async with session.get(url, allow_redirects=True, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
             body = await resp.text() if resp.status == 200 else None
             log.info("GET %s -> %s (%s bytes)", url[:110], resp.status, len(body or ""))
             LAST_DIAG.append(f"{label}: HTTP {resp.status}")
@@ -144,6 +144,22 @@ async def _serper_search(session, q: str) -> str | None:
 
 async def _engine_results(session, q: str):
     """Yield (engine_name, [show urls]) one engine at a time (lazy, so we stop early)."""
+    if API_LOOKUP is not None:
+        try:
+            urls = await API_LOOKUP(q)
+            LAST_DIAG.append(f"pocketfm api: {len(urls)} candidates")
+            if urls:
+                yield "pocketfm-api", urls
+        except Exception as e:
+            LAST_DIAG.append(f"pocketfm api: failed ({type(e).__name__})")
+    if INDEX_LOOKUP is not None:
+        try:
+            urls = await INDEX_LOOKUP(q)
+            LAST_DIAG.append(f"local index: {len(urls)} candidates")
+            if urls:
+                yield "index", urls
+        except Exception as e:
+            LAST_DIAG.append(f"local index: failed ({type(e).__name__})")
     if SERPER_API_KEY:
         try:
             async with session.post(
@@ -163,17 +179,17 @@ async def _engine_results(session, q: str):
     bq = quote(f"{q} pocketfm.com show audio series")
     sq = quote(f"{q} site:pocketfm.com")
     engines = [
-        ("bing", f"https://www.bing.com/search?q={bq}", 10),
-        ("mojeek", f"https://www.mojeek.com/search?q={quote(q + ' pocketfm audio series')}", 10),
-        ("pocketfm-via-jina", f"{JINA}https://pocketfm.com/search?q={quote(q)}", 35),
-        ("bing-via-jina", f"{JINA}https://www.bing.com/search?q={bq}", 35),
-        ("ddg-via-jina", f"{JINA}https://html.duckduckgo.com/html/?q={sq}", 35),
-        ("brave", f"https://search.brave.com/search?q={sq}", 10),
-        ("yahoo", f"https://search.yahoo.com/search?p={sq}", 10),
-        ("pocketfm-direct", f"https://pocketfm.com/search?q={quote(q)}", 10),
+        ("pocketfm-via-jina", f"{JINA}https://pocketfm.com/search?q={quote(q)}", 45, JINA_WAIT),
+        ("bing", f"https://www.bing.com/search?q={bq}", 10, None),
+        ("mojeek", f"https://www.mojeek.com/search?q={quote(q + ' pocketfm audio series')}", 10, None),
+        ("bing-via-jina", f"{JINA}https://www.bing.com/search?q={bq}", 35, None),
+        ("ddg-via-jina", f"{JINA}https://html.duckduckgo.com/html/?q={sq}", 35, None),
+        ("brave", f"https://search.brave.com/search?q={sq}", 10, None),
+        ("yahoo", f"https://search.yahoo.com/search?p={sq}", 10, None),
+        ("pocketfm-direct", f"https://pocketfm.com/search?q={quote(q)}", 10, None),
     ]
-    for name, eng_url, tmo in engines:
-        page = await _get(session, eng_url, label=name, timeout=tmo)
+    for name, eng_url, tmo, hdrs in engines:
+        page = await _get(session, eng_url, label=name, timeout=tmo, headers=hdrs)
         if not page:
             continue
         texts = [page]
@@ -367,6 +383,7 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
     og_desc = soup.find("meta", property="og:description")
     if not og_title:
         return None
+    _note_links_html(soup)      # every page also lists related shows -> grow the local index for free
     raw_title = html.unescape(og_title.get("content", ""))
     desc = (html.unescape(og_desc["content"].strip()) if og_desc and og_desc.get("content")
             else "Pocket FM Audio Story")
@@ -406,6 +423,7 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
         return None
     imgs = re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", md)
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
+    _note_links_md(md)
     text = _main_text(md)
     ep_m = re.search(r"\((https?://pocketfm\.com/episode/[^)\s\"]+)", md)
     desc = _full_synopsis(md, "")
@@ -572,6 +590,38 @@ async def refresh_story(story: dict) -> dict | None:
     return new
 
 
+
+# ---------------------------------------------------------------- local show index (filled by every page we read)
+PENDING_LINKS: list[dict] = []      # {"id","slug","url","title"} - flushed to MongoDB by utils/showindex.py
+INDEX_LOOKUP = None                  # async callable(q) -> [show urls]; set by utils/showindex.py
+API_LOOKUP = None                    # async callable(q) -> [show urls]; set by utils/apiprobe.py (Pocket FM's own search API)
+
+# Pocket FM's search page fills its results with JavaScript. Jina's browser can wait until the show links appear.
+JINA_WAIT = {"X-Wait-For-Selector": 'a[href*="/show/"]', "X-Timeout": "25", "X-With-Links-Summary": "true"}
+
+
+def _note_links_html(page_or_soup) -> None:
+    try:
+        soup = page_or_soup if hasattr(page_or_soup, "find_all") else BeautifulSoup(page_or_soup, "html.parser")
+        for a in soup.find_all("a", href=True)[:400]:
+            m = SHOW_RE.search(_normalize(a["href"]))
+            if m and m.group(1):                       # only links that carry a name slug are searchable
+                PENDING_LINKS.append({"id": m.group(2).lower(), "slug": m.group(1).lower(),
+                                      "url": f"https://pocketfm.com/show/{m.group(1)}/{m.group(2).lower()}",
+                                      "title": (a.get("title") or "").strip()[:80]})
+    except Exception:
+        pass
+
+
+def _note_links_md(md: str) -> None:
+    for m in _MD_LINK.finditer(md):
+        sm = SHOW_RE.search(m.group(2))
+        if sm and sm.group(1):
+            PENDING_LINKS.append({"id": sm.group(2).lower(), "slug": sm.group(1).lower(),
+                                  "url": f"https://pocketfm.com/show/{sm.group(1)}/{sm.group(2).lower()}",
+                                  "title": (m.group(3) or "").strip()[:80]})
+
+
 # ---------------------------------------------------------------- Pocket FM "feed" (trending / new / completed)
 FEED_SECTIONS = {
     "trending this week": "trending",
@@ -632,10 +682,12 @@ async def fetch_feed(limit_per_section: int = 12) -> dict[str, list[dict]]:
         page = await _get(session, "https://pocketfm.com/show", label="feed", timeout=20)
         if page:
             feed = _feed_from_html(page)
+            _note_links_html(page)
         if not feed.get("trending"):  # blocked or empty -> render through Jina
             md = await _get(session, JINA + "https://pocketfm.com/show", label="feed-via-jina", timeout=40)
             if md:
                 feed = _feed_from_markdown(md) or feed
+                _note_links_md(md)
     return {k: v[:limit_per_section] for k, v in feed.items() if k in ("hero", "trending", "new", "completed", "popular")}
 
 

@@ -10,16 +10,17 @@ import aiohttp
 
 from pyrogram import Client
 from pyrogram.enums import ParseMode
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, Message
+from pyrogram.types import InlineKeyboardMarkup, Message
 
 from info import MINI_APP_URL, BOT_TOKEN
+from utils.buttons import btn, from_spec
 from database.mongo import story_key, get_bot_setting, get_group_settings, set_group_setting
 from utils import state
 
 log = logging.getLogger("cards")
 
 # every command the bot understands (used to keep commands away from the search / relay handlers)
-ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton"]
+ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton", "index", "addstory", "probe"]
 
 
 CAPTION_LIMIT = 1000   # Telegram allows 1024 characters under a photo
@@ -85,54 +86,57 @@ async def get_bot_username(client: Client) -> str:
 
 
 def miniapp_button(group: bool = False, bot_username: str | None = None):
-    """'Open Mini App' button. Groups can't open web apps directly, so they get a link to the bot's chat."""
+    """'Open Mini App' button (blue). Groups can't open web apps directly, so they get a link to the bot's chat."""
     if not MINI_APP_URL:
         return None
     if group:
-        return InlineKeyboardButton("Open Mini App", url=f"https://t.me/{bot_username}?start=miniapp")
-    return InlineKeyboardButton("Open Mini App", web_app=WebAppInfo(url=MINI_APP_URL))
+        return btn("Open Mini App", url=f"https://t.me/{bot_username}?start=miniapp", style="primary")
+    return btn("Open Mini App", web_app_url=MINI_APP_URL, style="primary")
+
+
+# card options when a chat has no saved settings (private chat with the owner)
+DEFAULT_OPTS = {"btn_miniapp": False, "btn_listen": True, "btn_style": "success"}
 
 
 def keyboard_spec(story: dict, is_admin: bool = False, group: bool = False,
-                  bot_username: str | None = None, group_btn: dict | None = None) -> list[list[dict]]:
-    """Library-neutral button rows -> used for both normal and rich messages."""
+                  bot_username: str | None = None, group_btn: dict | None = None,
+                  opts: dict | None = None) -> list[list[dict]]:
+    """Library-neutral button rows (with colour styles) -> used for both normal and rich messages."""
+    opts = {**DEFAULT_OPTS, **(opts or {})}
     key = story.get("key") or story_key(story["title"])
+    contact_style = opts["btn_style"] if opts["btn_style"] in ("primary", "success", "danger") else None
     rows: list[list[dict]] = []
     listen = story.get("first_episode_url") or story.get("url")   # opens episode 1 at the source
+
+    def row(text, style=None, **kw):
+        b = {"text": text, **kw}
+        if style:
+            b["style"] = style
+        rows.append([b])
+
     if group:
-        if group_btn:   # this group's own button: shows the owner-chosen person's profile name
-            rows.append([{"text": group_btn["text"], "url": group_btn["url"]}])
+        if group_btn:   # this group's own button: shows the chosen person's profile name
+            row(group_btn["text"], contact_style, url=group_btn["url"])
         else:
-            rows.append([{"text": "Contact", "url": f"https://t.me/{bot_username}?start=contact_{key}"}])
-        if MINI_APP_URL:
-            rows.append([{"text": "Open Mini App", "url": f"https://t.me/{bot_username}?start=miniapp"}])
-        if listen:
-            rows.append([{"text": "▶ Listen Episode 1", "url": listen}])
+            row("Contact", contact_style, url=f"https://t.me/{bot_username}?start=contact_{key}")
+        if opts["btn_miniapp"] and MINI_APP_URL:
+            row("Open Mini App", "primary", url=f"https://t.me/{bot_username}?start=miniapp")
     else:
-        rows.append([{"text": "Contact", "callback_data": f"contact_story:{key}"}])
-        if MINI_APP_URL:
-            rows.append([{"text": "Open Mini App", "web_app": {"url": MINI_APP_URL}}])   # right under Contact
-        if listen:
-            rows.append([{"text": "▶ Listen Episode 1", "url": listen}])
-        if is_admin:
-            rows.append([{"text": "Set Extra Episodes", "callback_data": f"set_extra:{key}"}])
+        row("Contact", contact_style, callback_data=f"contact_story:{key}")
+        if opts["btn_miniapp"] and MINI_APP_URL:
+            row("Open Mini App", "primary", web_app={"url": MINI_APP_URL})
+    if opts["btn_listen"] and listen:
+        row("▶ Listen Episode 1", "primary", url=listen)
+    if is_admin and not group:
+        row("Set Extra Episodes", "primary", callback_data=f"set_extra:{key}")
     return rows
 
 
 def build_story_keyboard(story: dict, is_admin: bool = False, group: bool = False,
-                         bot_username: str | None = None, group_btn: dict | None = None) -> InlineKeyboardMarkup:
-    out = []
-    for row in keyboard_spec(story, is_admin, group, bot_username, group_btn):
-        btns = []
-        for b in row:
-            if "url" in b:
-                btns.append(InlineKeyboardButton(b["text"], url=b["url"]))
-            elif "web_app" in b:
-                btns.append(InlineKeyboardButton(b["text"], web_app=WebAppInfo(url=b["web_app"]["url"])))
-            else:
-                btns.append(InlineKeyboardButton(b["text"], callback_data=b["callback_data"]))
-        out.append(btns)
-    return InlineKeyboardMarkup(out)
+                         bot_username: str | None = None, group_btn: dict | None = None,
+                         opts: dict | None = None) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[from_spec(b) for b in row]
+                                 for row in keyboard_spec(story, is_admin, group, bot_username, group_btn, opts)])
 
 
 # ---------------------------------------------------------------- RICH MESSAGE card (Bot API 10.1+ sendRichMessage)
@@ -249,10 +253,11 @@ async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: b
     group = chat_id < 0  # Telegram group / channel ids are negative
     bot_username = await get_bot_username(client) if group else None
     gbtn = await group_button(client, chat_id) if group else None
+    opts = await get_group_settings(chat_id) if group else None
 
     if await rich_enabled():
         try:
-            rows = keyboard_spec(story, is_admin, group, bot_username, gbtn)
+            rows = keyboard_spec(story, is_admin, group, bot_username, gbtn, opts)
             return await _send_rich(chat_id, story, rows, reply_to.id if reply_to is not None else None)
         except RichUnknownOutcome as ex:
             log.warning("rich card: delivery unknown (%s) - not resending", ex)
@@ -260,7 +265,7 @@ async def send_story_card(client: Client, chat_id: int, story: dict, is_admin: b
         except Exception as ex:
             log.warning("rich card failed (%s) - using the normal card", ex)
 
-    keyboard = build_story_keyboard(story, is_admin=is_admin, group=group, bot_username=bot_username, group_btn=gbtn)
+    keyboard = build_story_keyboard(story, is_admin=is_admin, group=group, bot_username=bot_username, group_btn=gbtn, opts=opts)
 
     # best look first; if this Telegram/library version rejects the formatting, fall back step by step
     attempts = [
