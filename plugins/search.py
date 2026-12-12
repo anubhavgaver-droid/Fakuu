@@ -18,11 +18,12 @@ from database.mongo import (
     get_group_settings,
     register_group,
 )
-from utils.pocketfm import search_pocketfm, debug_search, to_english, LAST_DIAG
+from utils.pocketfm import debug_search, to_english, LAST_DIAG
 from utils.chat import start_chat
 from utils.cards import ALL_COMMANDS, send_story_card, miniapp_button, get_bot_username
 from utils.autodelete import schedule_delete
 from utils.reactions import random_reaction
+from utils.suggest import suggest, present
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -153,24 +154,20 @@ async def handle_text(client: Client, message: Message):
         shown = text if len(text) <= 60 else text[:57] + "..."
         status = await message.reply_text(f"🔍 Searching **{shown}** ...")
 
-        story = await find_cached(text)
-        if not story:
-            fetched = await search_pocketfm(text)
-            if not fetched:
-                msg = (
-                    f"❌ No story found for **{shown}**.\n"
-                    "Please type the full, correct name or send the story link.\n"
-                    "Or add it by hand: /addstory Name | episodes | language"
-                )
-                if user_id == ADMIN and LAST_DIAG:
-                    msg += "\n\n[owner debug]\n" + "\n".join(LAST_DIAG[-14:])
-                await status.edit_text(msg)
-                return
-            await save_story(fetched, alias=text)
-            story = fetched
+        cands = await suggest(text, min_score=0.5)
+        if not cands:
+            msg = (
+                f"❌ No story found for **{shown}**.\n"
+                "Please type the full, correct name or send the story link.\n"
+                "Or add it by hand: /addstory Name | episodes | language"
+            )
+            if LAST_DIAG:
+                msg += "\n\n[owner debug]\n" + "\n".join(LAST_DIAG[-14:])
+            await status.edit_text(msg)
+            return
 
         await status.delete()
-        await send_story_card(client, message.chat.id, story, is_admin=(user_id == ADMIN))
+        await present(client, message, text, cands, is_owner_pm=True)
 
     except Exception:
         log.exception("handle_text failed for query %r", text)
@@ -257,34 +254,25 @@ async def handle_group_text(client: Client, message: Message):
         else:
             typing_task = asyncio.create_task(_typing(client, chat_id, stop))
 
-        story = None
-        if mode == "known":
-            story = await get_story_by_key(known_key)
-            if story and story.get("feed_only"):
-                await mark_user_fetched(story["key"])
-        if not story:
-            found = await search_pocketfm(text, min_score=None if mode == "link" else 0.8)
-            if found:
-                await save_story(found, alias=text)
-                invalidate_titles()
-                story = found
+        # unknown names must match strongly, so normal words never produce a list
+        cands = await suggest(text, min_score=0.8 if mode == "unknown" else 0.6)
 
-        if not story:
+        if not cands:
             if status:  # only a real search (known name / link) is allowed to answer "not found"
                 await status.edit_text("❌ Story not found. Please type the full, correct name.")
                 asyncio.create_task(_delete_later(status, 10))
             return
 
-        card = await send_story_card(client, chat_id, story, reply_to=message)
+        kind, sent, _ = await present(client, message, text, cands)
         if status:
             await status.delete()
-        if settings["reactions"]:             # a random emoji reaction on the message that found the story
+        if kind == "card" and settings["reactions"]:   # random emoji reaction on the message that found the story
             try:
                 await message.react(random_reaction())
-            except Exception as e:            # group may not allow that emoji / reactions
+            except Exception as e:                     # the group may not allow that emoji / reactions
                 log.debug("reaction failed: %r", e)
-        if card and settings["delete_after"]:
-            await schedule_delete(chat_id, [card.id], settings["delete_after"])
+        if sent and settings["delete_after"]:
+            await schedule_delete(chat_id, [sent.id], settings["delete_after"])
     except Exception:
         log.exception("group search failed for %r", text)
         if status:
