@@ -19,7 +19,7 @@ log = logging.getLogger("relay")
 async def _relay_check(_, __, message: Message):
     """True only when this message belongs to an active chat relay:
     - a normal user who pressed Contact (active session), or
-    - the admin replying to a relayed message."""
+    - the owner replying to a relayed message."""
     if not message.from_user:
         return False
     uid = message.from_user.id
@@ -80,7 +80,7 @@ async def relay_messages(client: Client, message: Message):
             copied = await message.copy(chat_id=ADMIN)
             await map_admin_message(header_msg.id, sender_id)
             await map_admin_message(copied.id, sender_id)
-            await message.reply_text("✅ Your message was sent to the admin.", reply_markup=END_KB)
+            await message.reply_text("✅ Your message was sent to the owner.", reply_markup=END_KB)
     except Exception:
         log.exception("relay failed")
     finally:

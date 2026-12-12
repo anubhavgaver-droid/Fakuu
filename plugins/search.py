@@ -8,7 +8,7 @@ from pyrogram import Client, filters
 from pyrogram.enums import ChatAction
 from pyrogram.types import InlineKeyboardMarkup, CallbackQuery, Message
 
-from info import ADMIN, MINI_APP_URL
+from info import ADMIN, OWNER, MINI_APP_URL
 from database.mongo import (
     get_cached_story,
     get_story_by_key,
@@ -58,16 +58,26 @@ async def start_cmd(client: Client, message: Message):
             await message.reply_text("The Mini App is not available right now.")
         return
 
+    if message.from_user.id != OWNER:
+        await message.reply_text(
+            "👋 **Hi!**\n\n"
+            "Story search works only inside groups. Add me to a group and type a story name there.\n\n"
+            "/allstories - browse every story\n"
+            "/miniapp - open the Mini App",
+            reply_markup=markup,
+        )
+        return
     await message.reply_text(
         "👋 **Welcome!**\n\n"
         "Type any story name and I'll send its cover, details, total episodes and language.\n\n"
         "/allstories - browse every story\n"
-        "/miniapp - open the Mini App",
+        "/miniapp - open the Mini App\n"
+        "/setbutton - set a group's story button (run inside the group)",
         reply_markup=markup,
     )
 
 
-# ---------------------------------------------------------------- admin debug
+# ---------------------------------------------------------------- owner debug
 @Client.on_message(filters.private & filters.user(ADMIN) & filters.command("raw"))
 async def raw_cmd(client: Client, message: Message):
     q = " ".join(message.command[1:]).strip()
@@ -91,6 +101,10 @@ async def raw_cmd(client: Client, message: Message):
 async def handle_text(client: Client, message: Message):
     user_id = message.from_user.id
     text = message.text.strip()
+
+    if user_id != OWNER:   # private search is for the owner only
+        await message.reply_text("ℹ️ This only works from groups. Add me to a group and type the story name there.")
+        return
     log.info("Search request from %s: %r", user_id, text)
 
     try:
@@ -119,7 +133,7 @@ async def handle_text(client: Client, message: Message):
                     "Please type the full, correct name or send the story link."
                 )
                 if user_id == ADMIN and LAST_DIAG:
-                    msg += "\n\n[admin debug]\n" + "\n".join(LAST_DIAG[-14:])
+                    msg += "\n\n[owner debug]\n" + "\n".join(LAST_DIAG[-14:])
                 await status.edit_text(msg)
                 return
             await save_story(fetched, alias=text)
@@ -242,11 +256,11 @@ async def handle_group_text(client: Client, message: Message):
             typing_task.cancel()
 
 
-# ---------------------------------------------------------------- admin: extra episodes
+# ---------------------------------------------------------------- owner: extra episodes
 @Client.on_callback_query(filters.regex(r"^set_extra:"))
 async def set_extra_cb(client: Client, query: CallbackQuery):
     if query.from_user.id != ADMIN:
-        await query.answer("Only the admin can change this.", show_alert=True)
+        await query.answer("Only the owner can change this.", show_alert=True)
         return
     key = query.data.split(":", 1)[1]
     story = await get_story_by_key(key)
