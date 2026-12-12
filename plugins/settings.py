@@ -1,69 +1,102 @@
+import asyncio
 import logging
 import time
 
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
+from pyrogram.types import InlineKeyboardMarkup, CallbackQuery, Message
 
 from info import OWNER
-from database.mongo import get_group_settings, set_group_setting, set_bot_setting
+from database.mongo import (
+    get_group_settings, set_group_setting, set_bot_setting, register_group,
+)
+from utils.buttons import btn
+from utils.perms import can_manage
 from utils.cards import rich_enabled, invalidate_rich_flag, profile_name
+from utils import showindex, apiprobe
 
 log = logging.getLogger("settings")
 
 DELAYS = [(0, "Off"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (3600, "1 hour")]
+COLORS = ["default", "success", "primary", "danger"]
+COLOR_NAMES = {"default": "Default", "success": "🟢 Green", "primary": "🔵 Blue", "danger": "🔴 Red"}
 
 
 def _is_owner(user_id: int | None) -> bool:
-    return user_id == OWNER          # no group admins: only the bot owner controls anything
+    return user_id == OWNER          # the bot owner: global commands (/richcards, /index, /probe, /addstory)
 
 
 def _label(secs: int) -> str:
     return dict(DELAYS).get(secs, f"{secs}s")
 
 
+def _onoff(v: bool) -> str:
+    return "ON" if v else "OFF"
+
+
 async def _panel(chat_id: int):
     st = await get_group_settings(chat_id)
-    btn = st.get("button")
-    btn_line = f"**{btn['text']}**" if btn else "default (Contact)"
+    btn_ = st.get("button")
     text = (
         "⚙️ **Group Settings**\n\n"
         f"🗑 Auto-delete found stories: **{_label(st['delete_after'])}**\n"
-        f"🔍 Story search: **{'ON' if st['enabled'] else 'OFF'}**\n"
-        f"👤 Story button: {btn_line}\n\n"
-        "Change the button with /setbutton @username  (or reply to someone's message with /setbutton)."
+        f"🔍 Story search: **{_onoff(st['enabled'])}**\n"
+        f"📱 Mini App button: **{_onoff(st['btn_miniapp'])}**\n"
+        f"▶️ Listen Episode 1 button: **{_onoff(st['btn_listen'])}**\n"
+        f"😀 Random reaction on found stories: **{_onoff(st['reactions'])}**\n"
+        f"🎨 Story button colour: **{COLOR_NAMES.get(st['btn_style'], 'Default')}**\n"
+        f"👤 Story button: **{btn_['text'] if btn_ else 'default (Contact)'}**\n\n"
+        "Change the person on the button with /setbutton @username"
     )
-    row1 = [InlineKeyboardButton(("✅ " if st["delete_after"] == s else "") + n, callback_data=f"gs:d:{s}")
-            for s, n in DELAYS[:3]]
-    row2 = [InlineKeyboardButton(("✅ " if st["delete_after"] == s else "") + n, callback_data=f"gs:d:{s}")
-            for s, n in DELAYS[3:]]
-    row3 = [InlineKeyboardButton(f"Story search: {'ON ✅' if st['enabled'] else 'OFF ❌'}", callback_data="gs:t")]
-    return text, InlineKeyboardMarkup([row1, row2, row3])
+
+    def delay_btn(s, n):
+        return btn(n, callback_data=f"gs:d:{s}", style="success" if st["delete_after"] == s else None)
+
+    def toggle(label, on, cb):
+        return btn(f"{label}: {_onoff(on)}", callback_data=cb, style="success" if on else "danger")
+
+    rows = [
+        [delay_btn(s, n) for s, n in DELAYS[:3]],
+        [delay_btn(s, n) for s, n in DELAYS[3:]],
+        [toggle("Story search", st["enabled"], "gs:t")],
+        [toggle("Mini App button", st["btn_miniapp"], "gs:m"), toggle("Listen button", st["btn_listen"], "gs:l")],
+        [toggle("Reactions", st["reactions"], "gs:r"),
+         btn(f"Colour: {COLOR_NAMES.get(st['btn_style'], 'Default')}", callback_data="gs:c",
+             style=st["btn_style"] if st["btn_style"] in ("success", "primary", "danger") else None)],
+    ]
+    return text, InlineKeyboardMarkup(rows)
 
 
 @Client.on_message(filters.command("settings"))
 async def settings_cmd(client: Client, message: Message):
+    uid = message.from_user.id if message.from_user else None
     if message.chat.id > 0:
-        if _is_owner(message.from_user.id if message.from_user else None):
+        if uid:
             await message.reply_text("Use /settings inside a group where I am a member.")
         return
-    if not message.from_user or not _is_owner(message.from_user.id):
-        return                                   # silent for everyone except the owner
+    if not await can_manage(client, message.chat.id, uid):
+        return                                   # silent for everyone else
+    await register_group(message.chat.id, message.chat.title)
     text, markup = await _panel(message.chat.id)
     await message.reply_text(text, reply_markup=markup)
 
 
 @Client.on_callback_query(filters.regex(r"^gs:"))
 async def settings_cb(client: Client, query: CallbackQuery):
-    if not _is_owner(query.from_user.id):
-        await query.answer("Only the owner can change this.", show_alert=True)
-        return
     chat_id = query.message.chat.id
+    if not await can_manage(client, chat_id, query.from_user.id):
+        await query.answer("Only the group owner or the person who added me can change this.", show_alert=True)
+        return
     parts = query.data.split(":")
-    if parts[1] == "d":
+    st = await get_group_settings(chat_id)
+    kind = parts[1]
+    if kind == "d":
         await set_group_setting(chat_id, "delete_after", int(parts[2]))
-    elif parts[1] == "t":
-        st = await get_group_settings(chat_id)
-        await set_group_setting(chat_id, "enabled", not st["enabled"])
+    elif kind in ("t", "m", "l", "r"):
+        field = {"t": "enabled", "m": "btn_miniapp", "l": "btn_listen", "r": "reactions"}[kind]
+        await set_group_setting(chat_id, field, not st[field])
+    elif kind == "c":
+        nxt = COLORS[(COLORS.index(st["btn_style"]) + 1) % len(COLORS)] if st["btn_style"] in COLORS else "success"
+        await set_group_setting(chat_id, "btn_style", nxt)
     text, markup = await _panel(chat_id)
     try:
         await query.message.edit_text(text, reply_markup=markup)
@@ -85,12 +118,16 @@ HELP_SETBUTTON = (
 
 @Client.on_message(filters.command("setbutton"))
 async def setbutton_cmd(client: Client, message: Message):
-    if not message.from_user or not _is_owner(message.from_user.id):
+    if not message.from_user:
         return
     if message.chat.id > 0:
-        await message.reply_text("Run /setbutton inside the group you want to set it for.")
+        if _is_owner(message.from_user.id):
+            await message.reply_text("Run /setbutton inside the group you want to set it for.")
+        return
+    if not await can_manage(client, message.chat.id, message.from_user.id):
         return
     chat_id = message.chat.id
+    await register_group(chat_id, message.chat.title)
     args = message.command[1:]
 
     if args and args[0].lower() in ("off", "remove", "reset", "default"):
@@ -154,3 +191,35 @@ async def richcards_cmd(client: Client, message: Message):
         "/richcards on - bordered table card (Telegram rich message)\n"
         "/richcards off - classic card"
     )
+
+
+@Client.on_message(filters.command("index"))
+async def index_cmd(client: Client, message: Message):
+    """Owner: how many shows the bot knows by name. `/index refresh` re-reads Pocket FM's sitemap now."""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    if len(message.command) > 1 and message.command[1].lower() == "refresh":
+        asyncio.create_task(showindex.run_sitemap_once())
+        await message.reply_text("🔄 Reading the sitemap in the background. Check /index again in a few minutes.")
+        return
+    await message.reply_text("📚 **Show index**\n\n" + await showindex.stats() + "\n\n/index refresh - read the sitemap now")
+
+
+@Client.on_message(filters.command("probe"))
+async def probe_cmd(client: Client, message: Message):
+    """Owner: look for the search API behind Pocket FM's website using a real story name, and start using it."""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    arg = " ".join(message.command[1:]).strip()
+    if arg.lower() == "off":
+        await set_bot_setting("search_api", "")
+        await message.reply_text("✅ Pocket FM search API switched off.")
+        return
+    if not arg:
+        await message.reply_text("Usage: /probe story name\nExample: /probe Khamosh Baazigar\n/probe off - stop using it")
+        return
+    wait = await message.reply_text("🔎 Checking Pocket FM's website search... this can take a minute.")
+    report = await apiprobe.discover_and_save(arg)
+    if len(report) > 3800:
+        report = report[:3800] + "\n..."
+    await wait.edit_text(report, disable_web_page_preview=True)

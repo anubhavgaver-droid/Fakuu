@@ -2,7 +2,9 @@ import logging
 import math
 
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message
+from pyrogram.types import InlineKeyboardMarkup, CallbackQuery, Message
+
+from utils.buttons import btn
 
 from info import ADMIN, MINI_APP_URL
 from database.mongo import count_stories, list_stories, get_story_by_key, get_group_settings
@@ -20,14 +22,14 @@ async def _build_page(page: int, group: bool, bot_username: str | None):
     page = min(max(page, 0), pages - 1)
     stories = await list_stories(skip=page * PAGE_SIZE, limit=PAGE_SIZE)
 
-    rows = [[InlineKeyboardButton(s["title"][:60], callback_data=f"story:{s['key']}")] for s in stories]
+    rows = [[btn(s["title"][:60], callback_data=f"story:{s['key']}")] for s in stories]
 
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Back", callback_data=f"list:{page - 1}"))
-    nav.append(InlineKeyboardButton(f"{page + 1}/{pages}", callback_data="noop"))
+        nav.append(btn("⬅️ Back", callback_data=f"list:{page - 1}", style="primary"))
+    nav.append(btn(f"{page + 1}/{pages}", callback_data="noop"))
     if page < pages - 1:
-        nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"list:{page + 1}"))
+        nav.append(btn("Next ➡️", callback_data=f"list:{page + 1}", style="primary"))
     rows.append(nav)
 
     app_btn = miniapp_button(group, bot_username)

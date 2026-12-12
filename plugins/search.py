@@ -16,11 +16,13 @@ from database.mongo import (
     update_extra_episodes,
     mark_user_fetched,
     get_group_settings,
+    register_group,
 )
 from utils.pocketfm import search_pocketfm, debug_search, to_english, LAST_DIAG
 from utils.chat import start_chat
 from utils.cards import ALL_COMMANDS, send_story_card, miniapp_button, get_bot_username
 from utils.autodelete import schedule_delete
+from utils.reactions import random_reaction
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -96,6 +98,33 @@ async def raw_cmd(client: Client, message: Message):
     )
 
 
+# ---------------------------------------------------------------- owner: add a story by hand
+@Client.on_message(filters.private & filters.user(ADMIN) & filters.command("addstory"))
+async def addstory_cmd(client: Client, message: Message):
+    """/addstory Name | regular episodes | language | status   (episodes, language, status are optional)"""
+    raw = message.text.split(None, 1)[1] if len(message.command) > 1 else ""
+    parts = [p.strip() for p in raw.split("|")]
+    if not parts or not parts[0]:
+        await message.reply_text(
+            "**Add a story by hand**\n\n"
+            "/addstory Name | episodes | language | status\n"
+            "Example: /addstory Kai | 4 | Hindi | Completed\n\n"
+            "Only the name is required. Then tap **Set Extra Episodes** on the card."
+        )
+        return
+    eps = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    status = parts[3].title() if len(parts) > 3 and parts[3].title() in ("Completed", "Ongoing") else ""
+    story = {
+        "title": parts[0][:80], "total_episodes": eps, "language": parts[2] if len(parts) > 2 else "",
+        "status": status, "description": "", "photo": None, "extra_episodes": 0,
+    }
+    await save_story(story, alias=parts[0])
+    invalidate_titles()
+    saved = await find_cached(parts[0])
+    await message.reply_text("✅ Saved. It now works in groups and in the Mini App.")
+    await send_story_card(client, message.chat.id, saved or story, is_admin=True)
+
+
 # ---------------------------------------------------------------- private search
 @Client.on_message(filters.private & filters.text & ~filters.command(ALL_COMMANDS))
 async def handle_text(client: Client, message: Message):
@@ -130,7 +159,8 @@ async def handle_text(client: Client, message: Message):
             if not fetched:
                 msg = (
                     f"❌ No story found for **{shown}**.\n"
-                    "Please type the full, correct name or send the story link."
+                    "Please type the full, correct name or send the story link.\n"
+                    "Or add it by hand: /addstory Name | episodes | language"
                 )
                 if user_id == ADMIN and LAST_DIAG:
                     msg += "\n\n[owner debug]\n" + "\n".join(LAST_DIAG[-14:])
@@ -150,6 +180,7 @@ async def handle_text(client: Client, message: Message):
 # ---------------------------------------------------------------- group search (story names only)
 GROUP_COOLDOWN = 10  # seconds per user
 _LAST_GROUP_SEARCH: dict[int, float] = {}
+_SEEN_GROUPS: set[int] = set()
 
 
 async def _delete_later(msg: Message, seconds: int):
@@ -188,6 +219,12 @@ async def handle_group_text(client: Client, message: Message):
     replied = message.reply_to_message
     replied_to_other = bool(replied and replied.from_user and not replied.from_user.is_bot)
 
+    if chat_id not in _SEEN_GROUPS:       # lets the Mini App settings list this group
+        _SEEN_GROUPS.add(chat_id)
+        try:
+            await register_group(chat_id, message.chat.title)
+        except Exception:
+            pass
     settings = await get_group_settings(chat_id)
     if not settings["enabled"]:
         return
@@ -241,6 +278,11 @@ async def handle_group_text(client: Client, message: Message):
         card = await send_story_card(client, chat_id, story, reply_to=message)
         if status:
             await status.delete()
+        if settings["reactions"]:             # a random emoji reaction on the message that found the story
+            try:
+                await message.react(random_reaction())
+            except Exception as e:            # group may not allow that emoji / reactions
+                log.debug("reaction failed: %r", e)
         if card and settings["delete_after"]:
             await schedule_delete(chat_id, [card.id], settings["delete_after"])
     except Exception:
