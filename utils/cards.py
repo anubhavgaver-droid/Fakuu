@@ -14,7 +14,7 @@ from pyrogram.types import InlineKeyboardMarkup, Message
 
 from info import MINI_APP_URL, BOT_TOKEN
 from utils.buttons import btn, from_spec
-from database.mongo import story_key, get_bot_setting, get_group_settings, set_group_setting
+from database.mongo import key_for, get_bot_setting, get_group_settings, set_group_setting
 from utils import state
 
 log = logging.getLogger("cards")
@@ -103,7 +103,7 @@ def keyboard_spec(story: dict, is_admin: bool = False, group: bool = False,
                   opts: dict | None = None) -> list[list[dict]]:
     """Library-neutral button rows (with colour styles) -> used for both normal and rich messages."""
     opts = {**DEFAULT_OPTS, **(opts or {})}
-    key = story.get("key") or story_key(story["title"])
+    key = story.get("key") or key_for(story)
     contact_style = opts["btn_style"] if opts["btn_style"] in ("primary", "success", "danger") else None
     rows: list[list[dict]] = []
     listen = story.get("first_episode_url") or story.get("url")   # opens episode 1 at the source

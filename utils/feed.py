@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from database.mongo import save_feed, story_key
+from database.mongo import save_feed, key_for
 from utils.pocketfm import fetch_feed, fetch_story_from_url
 
 log = logging.getLogger("feed")
@@ -35,7 +35,7 @@ async def refresh_feed_once() -> int:
             story = cache[url]
             if not story:
                 continue
-            key = story_key(story["title"])
+            key = key_for(story)
             e = entries.setdefault(key, {"story": story, "sections": {}})
             e["sections"][section] = rank
 

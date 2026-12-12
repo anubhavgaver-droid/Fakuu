@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import html
 import logging
@@ -567,6 +568,84 @@ async def search_pocketfm(query: str, min_score: float | None = None) -> dict | 
             LAST_DIAG.append(f"best: '{best_story['title']}' {best_score:.2f} (needs {threshold:.2f})")
         log.warning("No good match for %r (best %.2f) | %s", q, best_score, LAST_DIAG)
         return None
+
+
+async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10) -> list[dict]:
+    """Every show that plausibly matches the typed name (other language versions, similar names), best first.
+    Pages are read in parallel, so a list of 10 takes about as long as one lookup.
+    Each returned story has the extra key 'score'."""
+    LAST_DIAG.clear()
+    q_orig = query.strip()
+    if not q_orig:
+        return []
+    q = to_english(q_orig)
+    variants = [q] if q == q_orig else [q, q_orig]
+
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        direct = _first_show_url([q_orig])
+        if direct:                                    # a pasted link is exact: no guessing
+            story = await _fetch_show(session, direct, q)
+            if not story:
+                return []
+            for k in ("match_title", "match_text"):
+                story.pop(k, None)
+            story["score"] = 1.0
+            return [story]
+
+        words = _words(q)
+        sub_queries = [q]
+        if len(words) >= 3:
+            sub_queries.append(" ".join(words[:2]))
+        if len(words) >= 2 and len(words[0]) >= 4:
+            sub_queries.append(words[0])
+
+        def slug_score(u: str) -> float:
+            parts = u.split("/show/")[-1].split("/")
+            return SequenceMatcher(None, _slugify(q), parts[0]).ratio() if len(parts) > 1 else 0.0
+
+        sem = asyncio.Semaphore(5)
+        checked: set[str] = set()
+        found: dict[str, tuple[float, dict]] = {}
+
+        async def verify(u: str):
+            async with sem:
+                story = await _fetch_show(session, u, q)
+            if not story:
+                return u, None, 0.0
+            slug_words = u.split("/show/")[-1].split("/")[0].replace("-", " ")
+            extra = story.get("match_text", "")
+            sc = max(
+                match_score(v, t, extra)
+                for v in variants
+                for t in (story.get("match_title") or story["title"], story["title"], slug_words)
+            )
+            return u, story, sc
+
+        done = False
+        for sub in dict.fromkeys(sub_queries):
+            async for name, urls in _engine_results(session, sub):
+                batch = [u for u in sorted(urls, key=slug_score, reverse=True)[:10]
+                         if u not in checked][: max(0, 16 - len(checked))]
+                checked.update(batch)
+                for u, story, sc in await asyncio.gather(*(verify(u) for u in batch)):
+                    if story and sc >= min_score:
+                        for k in ("match_title", "match_text"):
+                            story.pop(k, None)
+                        story["score"] = round(sc, 3)
+                        found[u] = (sc, story)
+                good = [1 for sc, _ in found.values() if sc >= 0.6]
+                LAST_DIAG.append(f"{name}: {len(batch)} pages read, {len(good)} good matches so far")
+                if len(good) >= 6 or len(checked) >= 16 or (len(good) >= 1 and any(sc >= 0.9 for sc, _ in found.values())
+                                                           and len(checked) >= 6):
+                    done = True
+                    break
+            if done:
+                break
+
+        ranked = sorted(found.values(), key=lambda t: (round(t[0] * 20) / 20, t[1].get("plays_n", 0.0)), reverse=True)
+        if not ranked:
+            LAST_DIAG.append(f"no candidate reached {min_score:.2f} ({len(checked)} pages checked)")
+        return [st for _, st in ranked[:limit]]
 
 
 async def debug_search(query: str) -> tuple[str, list[str]]:

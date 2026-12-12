@@ -69,22 +69,28 @@ def invalidate_titles():
     _cache["at"] = 0.0
 
 
-async def known_story_key(text: str, threshold: float = 0.8) -> str | None:
-    """Return the key of an already-known story whose title matches the text (typo tolerant)."""
+async def scored_titles(text: str, threshold: float = 0.6, limit: int = 12) -> list[tuple[str, float]]:
+    """Known stories (titles + names people typed before) that match the text -> [(key, score)], best first."""
     q = to_english(text.strip())
-    if len(q) < 3:
-        return None
+    if len(q) < 2:
+        return []
     qw = set(re.findall(r"[a-z0-9]+", q.lower()))
-    best, best_key = 0.0, None
-    for key, title in await _titles():
-        tw = set(re.findall(r"[a-z0-9]+", title.lower()))
-        # quick reject: no word in common (allow typos via a loose check on first letters)
+    best: dict[str, float] = {}
+    for key, name in await _titles():
+        tw = set(re.findall(r"[a-z0-9]+", name.lower()))
+        # quick reject: no word in common (typos are allowed through a loose first-letters check)
         if qw and tw and not (qw & tw) and not any(a[:3] == b[:3] for a in qw for b in tw):
             continue
-        sc = match_score(q, title)
-        if sc > best:
-            best, best_key = sc, key
-    return best_key if best >= threshold else None
+        sc = match_score(q, name)
+        if sc >= threshold and sc > best.get(key, 0.0):
+            best[key] = sc
+    return sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+
+
+async def known_story_key(text: str, threshold: float = 0.8) -> str | None:
+    """Key of an already-known story whose title (or typed name) matches the text (typo tolerant)."""
+    top = await scored_titles(text, threshold, 1)
+    return top[0][0] if top else None
 
 
 # ---- per-group throttle for web searches
