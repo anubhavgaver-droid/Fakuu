@@ -52,7 +52,7 @@ async def save_story(story: dict, alias: str | None = None):
     story["key"] = story_key(story["title"])
     story["next_refresh"] = _next_refresh_ts()
     story["feed_only"] = False  # fetched for a user -> belongs in "All stories"
-    extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the admin already set
+    extra = story.pop("extra_episodes", 0)  # never overwrite an extra-episodes value the owner already set
     update = {"$set": story, "$setOnInsert": {"extra_episodes": extra}}
     alias = re.sub(r"\s+", " ", (alias or "").strip().lower())
     if alias and alias != story["title"].strip().lower() and "pocketfm.com" not in alias and len(alias) <= 80:
@@ -73,14 +73,14 @@ async def get_due_stories(limit: int = 5):
 
 
 async def apply_refresh(old: dict, new: dict | None):
-    """Store refreshed data (keeps admin's extra_episodes). On failure retry in ~3 hours."""
+    """Store refreshed data (keeps the owner's extra_episodes). On failure retry in ~3 hours."""
     if not new:
         await stories_col.update_one({"key": old["key"]}, {"$set": {"next_refresh": time.time() + 3 * 3600}})
         return None
     fields = {"next_refresh": _next_refresh_ts()}
     if new.get("total_episodes"):
         fields["total_episodes"] = new["total_episodes"]
-    for k in ("language", "photo", "description", "status", "plays", "plays_n", "rating", "author", "genre", "native_title"):
+    for k in ("language", "photo", "description", "status", "plays", "plays_n", "rating", "author", "genre", "native_title", "first_episode_url", "duration"):
         if new.get(k):
             fields[k] = new[k]
     await stories_col.update_one({"key": old["key"]}, {"$set": fields})
@@ -202,7 +202,7 @@ async def save_feed(entries: dict[str, dict]):
 
 
 # ---------------- group settings + auto delete
-DEFAULT_GROUP = {"delete_after": 0, "enabled": True}
+DEFAULT_GROUP = {"delete_after": 0, "enabled": True, "button": None}
 
 
 async def get_group_settings(chat_id: int) -> dict:
