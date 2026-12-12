@@ -16,6 +16,7 @@ relay_col = db["relay_map"]
 groups_col = db["group_settings"]
 delete_col = db["delete_queue"]
 settings_col = db["bot_settings"]
+index_col = db["show_index"]
 
 
 def story_key(title: str) -> str:
@@ -163,6 +164,7 @@ async def ensure_keys():
     await stories_col.create_index("status")
     await stories_col.create_index("sections.trending")
     await stories_col.create_index("sections.new")
+    await index_col.create_index("slug")
 
 
 async def mark_user_fetched(key: str):
@@ -202,7 +204,14 @@ async def save_feed(entries: dict[str, dict]):
 
 
 # ---------------- group settings + auto delete
-DEFAULT_GROUP = {"delete_after": 0, "enabled": True, "button": None}
+DEFAULT_GROUP = {
+    "delete_after": 0, "enabled": True, "button": None,
+    "btn_miniapp": False,     # "Open Mini App" button under the card (off by default)
+    "btn_listen": True,       # "Listen Episode 1" button
+    "reactions": True,        # random emoji reaction on a message that found a story
+    "btn_style": "success",   # colour of the Contact / group button: default | success | primary | danger
+    "title": "", "added_by": None, "creator_id": None,
+}
 
 
 async def get_group_settings(chat_id: int) -> dict:
@@ -233,3 +242,58 @@ async def get_bot_setting(name: str, default=None):
 
 async def set_bot_setting(name: str, value):
     await settings_col.update_one({"_id": "global"}, {"$set": {name: value}}, upsert=True)
+
+
+# ---------------- local index of every Pocket FM show we have ever seen (slug + url)
+async def index_upsert(items: list[dict]):
+    from pymongo import UpdateOne
+    ops = [
+        UpdateOne({"_id": it["id"]}, {"$set": {"slug": it["slug"], "url": it["url"], **({"title": it["title"]} if it.get("title") else {})}},
+                  upsert=True)
+        for it in items
+    ]
+    for i in range(0, len(ops), 1000):
+        await index_col.bulk_write(ops[i:i + 1000], ordered=False)
+
+
+async def index_count() -> int:
+    return await index_col.estimated_document_count()
+
+
+async def index_find(q: str) -> list[dict]:
+    """Candidate shows for a typed name: exact slug, slug prefix, then word-based (typo tolerant) matches."""
+    qs = re.sub(r"[^a-z0-9]+", "-", (q or "").lower()).strip("-")
+    if not qs:
+        return []
+    found: dict[str, dict] = {}
+
+    async def add(flt: dict, n: int):
+        async for d in index_col.find(flt).limit(n):
+            found.setdefault(d["_id"], d)
+
+    await add({"slug": qs}, 50)                                        # exact slug (any of its versions)
+    await add({"slug": {"$regex": f"^{re.escape(qs)}"}}, 100)          # starts with (uses the index)
+    words = [w for w in qs.split("-") if len(w) >= 3]
+    if words:
+        await add({"slug": {"$regex": re.escape(max(words, key=len))}}, 200)             # longest word anywhere
+        await add({"slug": {"$regex": "|".join(re.escape(w[:4]) for w in words)}}, 200)  # typos: first 4 letters
+    return list(found.values())
+
+
+async def register_group(chat_id: int, title: str):
+    await groups_col.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, "title": title or ""}}, upsert=True)
+
+
+async def list_manageable_groups(user_id: int, is_owner: bool) -> list[dict]:
+    flt = {"chat_id": {"$lt": 0}} if is_owner else {"chat_id": {"$lt": 0}, "$or": [{"added_by": user_id}, {"creator_id": user_id}]}
+    out = []
+    async for d in groups_col.find(flt).sort("title", 1).limit(200):
+        out.append({"chat_id": d["chat_id"], **{k: d.get(k, v) for k, v in DEFAULT_GROUP.items()}})
+    return out
+
+
+async def user_manages_group(user_id: int, chat_id: int, is_owner: bool) -> bool:
+    if is_owner:
+        return True
+    d = await groups_col.find_one({"chat_id": chat_id}) or {}
+    return user_id in (d.get("added_by"), d.get("creator_id"))
