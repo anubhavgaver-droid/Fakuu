@@ -372,7 +372,12 @@ def _parse_html(page: str, story_url: str, q: str) -> dict | None:
             else "Pocket FM Audio Story")
     text = _main_text(soup.get_text(" "))
     desc = _full_synopsis(soup.get_text("\n"), desc)
+    ep_a = soup.find("a", href=re.compile(r"/episode/"))
+    ep_url = ""
+    if ep_a:
+        ep_url = ep_a["href"] if ep_a["href"].startswith("http") else "https://pocketfm.com" + ep_a["href"]
     return {
+        "first_episode_url": ep_url,
         "match_title": raw_title,
         "match_text": f"{raw_title} {desc}",
         "native_title": _native_title(raw_title),
@@ -402,11 +407,13 @@ def _parse_markdown(md: str, story_url: str, q: str) -> dict | None:
     imgs = re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", md)
     photo = next((i for i in imgs if re.search(r"\.(?:jpe?g|png|webp)", i, re.I) and "logo" not in i.lower()), None)
     text = _main_text(md)
+    ep_m = re.search(r"\((https?://pocketfm\.com/episode/[^)\s\"]+)", md)
     desc = _full_synopsis(md, "")
     if not desc:  # longest paragraph in the show's own part = the synopsis
         paras = [re.sub(r"\s+", " ", x).strip() for x in text.split("\n") if len(x.strip()) > 120]
         desc = max(paras, key=len) if paras else "Pocket FM Audio Story"
     return {
+        "first_episode_url": ep_m.group(1) if ep_m else "",
         "match_title": html.unescape(raw_title),
         "match_text": html.unescape(raw_title) + " " + desc,
         "native_title": _native_title(raw_title),
