@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import random
 import re
@@ -47,6 +48,24 @@ async def get_cached_story(query: str):
         if doc:
             return doc
     return None
+
+
+async def get_story_by_url(url: str):
+    return await stories_col.find_one({"url": url})
+
+
+async def save_discovered(story: dict):
+    """A story found while looking for something else (other language version ...). Hidden from 'All stories'
+    (feed_only) until someone actually asks for it, but it makes the next search instant."""
+    story = dict(story)
+    story["key"] = key_for(story)
+    for k in ("sections", "feed_only", "extra_episodes", "light", "_page", "score"):
+        story.pop(k, None)
+    await stories_col.update_one(
+        {"key": story["key"]},
+        {"$set": story, "$setOnInsert": {"extra_episodes": 0, "feed_only": True}},
+        upsert=True,
+    )
 
 
 async def get_story_by_key(key: str):
@@ -276,21 +295,23 @@ async def index_find(q: str) -> list[dict]:
     qs = re.sub(r"[^a-z0-9]+", "-", (q or "").lower()).strip("-")
     if not qs:
         return []
-    found: dict[str, dict] = {}
 
-    async def add(flt: dict, n: int):
-        async for d in index_col.find(flt).limit(n):
-            found.setdefault(d["_id"], d)
+    async def run(flt: dict, n: int) -> list[dict]:
+        return await index_col.find(flt).limit(n).to_list(length=n)
 
-    await add({"slug": qs}, 50)                                        # exact slug (any of its versions)
-    await add({"slug": {"$regex": f"^{re.escape(qs)}"}}, 100)          # starts with (uses the index)
     words = [w for w in qs.split("-") if len(w) >= 3]
+    jobs = [run({"slug": qs}, 50), run({"slug": {"$regex": f"^{re.escape(qs)}"}}, 100)]      # exact / starts with (indexed)
     if words:
-        await add({"slug": {"$regex": re.escape(max(words, key=len))}}, 200)             # longest word anywhere
-        await add({"slug": {"$regex": "|".join(re.escape(w[:4]) for w in words)}}, 200)  # typos: first 4 letters
+        jobs.append(run({"slug": {"$regex": re.escape(max(words, key=len))}}, 200))           # longest word anywhere
+        jobs.append(run({"slug": {"$regex": "|".join(re.escape(w[:4]) for w in words)}}, 200))  # typos: first 4 letters
+    found: dict[str, dict] = {}
+    for part in await asyncio.gather(*jobs):                                                   # all four at the same time
+        for d in part:
+            found.setdefault(d["_id"], d)
     return list(found.values())
 
 
+# ---------------- groups the bot is in (for the Mini App settings screen)
 async def register_group(chat_id: int, title: str):
     await groups_col.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, "title": title or ""}}, upsert=True)
 
