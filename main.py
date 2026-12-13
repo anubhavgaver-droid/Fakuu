@@ -11,7 +11,7 @@ from info import API_ID, API_HASH, BOT_TOKEN, PORT
 from utils.refresher import refresh_loop
 from utils.feed import feed_loop
 from utils.autodelete import autodelete_loop
-from utils import showindex, apiprobe  # noqa: F401  (apiprobe installs Pocket FM's own search as a source)
+from utils import showindex, apiprobe, jobs  # noqa: F401  (apiprobe installs Pocket FM's own search as a source)
 from utils import state
 from database.mongo import ensure_keys
 from web import router as web_router
@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.exception("set_bot_commands failed")
     tasks = [
+        *jobs.start(),                              # workers that take story searches from every group, one by one
         asyncio.create_task(refresh_loop()),        # re-reads known stories every 36-48h
         asyncio.create_task(feed_loop()),           # trending / new / completed from the feed every 6h
         asyncio.create_task(autodelete_loop(bot)),  # deletes story cards after the group's timer
