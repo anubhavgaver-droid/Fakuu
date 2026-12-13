@@ -97,7 +97,7 @@ async def known_story_key(text: str, threshold: float = 0.8) -> str | None:
 _search_log: dict[int, list[float]] = {}
 
 
-def group_search_allowed(chat_id: int, per_minute: int = 6) -> bool:
+def group_search_allowed(chat_id: int, per_minute: int = 30) -> bool:
     now = time.time()
     hits = [t for t in _search_log.get(chat_id, []) if now - t < 60]
     if len(hits) >= per_minute:

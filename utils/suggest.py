@@ -1,5 +1,6 @@
 """Search that answers with SUGGESTIONS: every matching story (other language versions, similar names), labelled with its language.
 One clear winner -> the card straight away; several -> a button list 'Title (Language)'."""
+import asyncio
 import logging
 import time
 from collections import OrderedDict
@@ -7,10 +8,14 @@ from collections import OrderedDict
 from pyrogram import Client
 from pyrogram.types import InlineKeyboardMarkup, Message
 
-from database.mongo import get_story_by_key, save_story, mark_user_fetched, key_for
+from database.mongo import (
+    get_story_by_key, get_story_by_url, save_story, save_discovered, mark_user_fetched, key_for,
+)
 from utils.buttons import btn
 from utils.groupfilter import scored_titles, invalidate_titles
-from utils.pocketfm import search_candidates, INDIC_RE, LAST_DIAG
+from utils import pocketfm as P
+from utils import jobs
+from utils.pocketfm import search_candidates, complete_story, INDIC_RE, LAST_DIAG
 from utils.cards import send_story_card
 
 log = logging.getLogger("suggest")
@@ -22,7 +27,8 @@ PICK_TTL = 3 * 3600
 
 
 def _remember(key: str, story: dict, alias: str):
-    PICK_CACHE[key] = {"story": story, "alias": alias, "ts": time.time()}
+    light = {k: v for k, v in story.items() if k != "_page"}      # the downloaded page is big - never keep it in the cache
+    PICK_CACHE[key] = {"story": light, "alias": alias, "ts": time.time()}
     PICK_CACHE.move_to_end(key)
     while len(PICK_CACHE) > 600:
         PICK_CACHE.popitem(last=False)
@@ -34,25 +40,10 @@ def label(story: dict) -> str:
     return f"{title} ({lang})" if lang else title
 
 
-async def suggest(query: str, min_score: float = 0.5, web: bool = True) -> list[dict]:
-    """-> [{'key','title','language','score','story'}] best first.
-    Known stories come first and instantly; the web is searched too unless we already know several good matches."""
-    wants_hindi = bool(INDIC_RE.search(query))
-    out: dict[str, dict] = {}
+P.CACHE_LOOKUP = get_story_by_url          # shows we already stored need no web request while checking candidates
 
-    for key, sc in await scored_titles(query, min_score, MAX_BUTTONS + 2):
-        doc = await get_story_by_key(key)
-        if doc:
-            out[key] = {"key": key, "story": doc, "score": sc, "web": False}
 
-    good_local = sum(1 for c in out.values() if c["score"] >= 0.6)
-    if web and good_local < 4:
-        for st in await search_candidates(query, min_score=min_score, limit=MAX_BUTTONS + 2):
-            key = key_for(st)
-            if key not in out:
-                out[key] = {"key": key, "story": st, "score": st.get("score", 0.5), "web": True}
-
-    cands = list(out.values())
+def _rank(cands: list[dict], wants_hindi: bool) -> list[dict]:
     for c in cands:
         if wants_hindi and c["story"].get("language") == "Hindi":
             c["score"] += 0.03                       # typed in Hindi -> Hindi versions first
@@ -60,6 +51,70 @@ async def suggest(query: str, min_score: float = 0.5, web: bool = True) -> list[
         c["language"] = c["story"].get("language", "")
     cands.sort(key=lambda c: (round(c["score"] * 20) / 20, c["story"].get("plays_n", 0.0)), reverse=True)
     return cands[:MAX_BUTTONS]
+
+
+async def suggest(query: str, min_score: float = 0.5, web: bool = True) -> list[dict]:
+    """-> [{'key','title','language','score','story'}] best first.
+
+    1. what we already know is answered at once (no web at all) when it is enough:
+       two or more good matches (a list), or one exact match (the card);
+    2. otherwise the web is searched (engines in parallel, stops at 2 good matches);
+    3. after an instant answer, other language versions are looked up quietly in the background for next time."""
+    wants_hindi = bool(INDIC_RE.search(query))
+    scored = await scored_titles(query, min_score, MAX_BUTTONS + 2)
+    docs = await asyncio.gather(*(get_story_by_key(k) for k, _ in scored))
+    local = {k: {"key": k, "story": d, "score": sc, "web": False} for (k, sc), d in zip(scored, docs) if d}
+
+    good = [c for c in local.values() if c["score"] >= 0.6]
+    exact = [c for c in local.values() if c["score"] >= 0.9]
+    if len(good) >= 2 or (exact and len(good) == 1):
+        if web:
+            schedule_discovery(query)
+        return _rank(list(local.values()), wants_hindi)
+
+    out = dict(local)
+    if web:
+        for st in await search_candidates(query, min_score=min_score, limit=MAX_BUTTONS + 2):
+            key = key_for(st)
+            if key not in out:
+                out[key] = {"key": key, "story": st, "score": st.get("score", 0.5), "web": True}
+    return _rank(list(out.values()), wants_hindi)
+
+
+# ---------------------------------------------------------------- quiet discovery of other versions
+_DISCOVERED: dict[str, float] = {}
+_DISC_SEM = asyncio.Semaphore(1)
+
+
+def schedule_discovery(query: str):
+    """Look for other language versions / similar stories after the user already has an answer, and keep them,
+    so the next search shows a list at once. Runs only when the bot is not busy and at most once per name per 6 h."""
+    key = " ".join(query.lower().split())
+    if not key or time.time() - _DISCOVERED.get(key, 0) < 6 * 3600:
+        return
+    _DISCOVERED[key] = time.time()
+    asyncio.create_task(_discover(query))
+
+
+async def _discover(query: str):
+    async with _DISC_SEM:
+        for _ in range(12):                          # wait (up to ~1 min) for a quiet moment
+            if jobs.idle():
+                break
+            await asyncio.sleep(5)
+        else:
+            return
+        try:
+            found = await search_candidates(query, min_score=0.7, limit=6)
+            for st in found:
+                if await get_story_by_url(st.get("url", "")):
+                    continue
+                if not jobs.idle():
+                    break
+                await save_discovered(await complete_story(st))
+            invalidate_titles()
+        except Exception:
+            log.exception("background discovery failed for %r", query)
 
 
 def is_clear_winner(cands: list[dict]) -> bool:
@@ -72,6 +127,7 @@ async def materialize(cand: dict, alias: str) -> dict:
     """Make sure the chosen story is saved (so Set Extra Episodes, groups and the Mini App can use it)."""
     story = cand["story"]
     if cand.get("web") or not story.get("_id"):
+        story = await complete_story(story)          # list entries are only skimmed: read the full details now
         await save_story(story, alias=alias)
         invalidate_titles()
         saved = await get_story_by_key(key_for(story)) or await get_story_by_key(story.get("key", ""))

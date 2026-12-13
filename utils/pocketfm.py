@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from contextlib import aclosing
 import html
 import logging
 import os
@@ -44,6 +45,28 @@ SHOW_RE = re.compile(
 
 
 # ---------------------------------------------------------------- helpers
+def _soup(page: str):
+    """BeautifulSoup with the fast C parser (lxml) when it is installed."""
+    try:
+        return BeautifulSoup(page, "lxml")
+    except Exception:
+        return BeautifulSoup(page, "html.parser")
+
+
+_SESSION = None
+
+
+def shared_session():
+    """One connection pool for the whole bot: keep-alive connections make repeated requests much faster."""
+    global _SESSION
+    if _SESSION is None or _SESSION.closed:
+        _SESSION = aiohttp.ClientSession(headers=HEADERS, connector=aiohttp.TCPConnector(limit=60, ttl_dns_cache=300))
+    return _SESSION
+
+
+JINA_SEM = asyncio.Semaphore(3)      # the free Jina reader is rate limited -> at most 3 requests at once
+
+
 def _clean_ddg_href(href: str) -> str:
     if "uddg=" in href:
         qs = parse_qs(urlparse(href).query)
@@ -143,65 +166,95 @@ async def _serper_search(session, q: str) -> str | None:
         return None
 
 
-async def _engine_results(session, q: str):
-    """Yield (engine_name, [show urls]) one engine at a time (lazy, so we stop early)."""
-    if API_LOOKUP is not None:
-        try:
-            urls = await API_LOOKUP(q)
-            LAST_DIAG.append(f"pocketfm api: {len(urls)} candidates")
-            if urls:
-                yield "pocketfm-api", urls
-        except Exception as e:
-            LAST_DIAG.append(f"pocketfm api: failed ({type(e).__name__})")
-    if INDEX_LOOKUP is not None:
-        try:
-            urls = await INDEX_LOOKUP(q)
-            LAST_DIAG.append(f"local index: {len(urls)} candidates")
-            if urls:
-                yield "index", urls
-        except Exception as e:
-            LAST_DIAG.append(f"local index: failed ({type(e).__name__})")
-    if SERPER_API_KEY:
-        try:
-            async with session.post(
-                "https://google.serper.dev/search",
-                json={"q": f"{q} site:pocketfm.com"},
-                headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as r:
-                data = await r.json()
-            links = [o.get("link", "") for o in data.get("organic", [])]
-            urls = _all_show_urls(links)
-            LAST_DIAG.append(f"serper: {len(urls)} show links")
-            yield "serper", urls
-        except Exception as e:
-            LAST_DIAG.append(f"serper: failed ({type(e).__name__})")
+CACHE_LOOKUP = None   # async callable(url) -> stored story (set by utils/suggest.py): known shows need no web request
 
+
+def _page_to_urls(page: str) -> list[str]:
+    texts = [page]
+    if "<a " in page:
+        soup = _soup(page)
+        texts += [_clean_bing_href(_clean_ddg_href(a["href"])) for a in soup.find_all("a", href=True)]
+    return _all_show_urls(texts)
+
+
+async def _engine_page(session, name: str, url: str, timeout: int, headers: dict | None = None, jina: bool = False):
+    if jina:
+        async with JINA_SEM:
+            page = await _get(session, url, label=name, timeout=timeout, headers=headers)
+    else:
+        page = await _get(session, url, label=name, timeout=timeout, headers=headers)
+    if not page:
+        return []
+    urls = await asyncio.to_thread(_page_to_urls, page)          # parsing off the event loop
+    LAST_DIAG.append(f"{name}: {len(urls)} show links")
+    return urls
+
+
+async def _serper_urls(session, q: str):
+    async with session.post(
+        "https://google.serper.dev/search",
+        json={"q": f"{q} site:pocketfm.com"},
+        headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
+        timeout=aiohttp.ClientTimeout(total=15),
+    ) as r:
+        data = await r.json()
+    urls = _all_show_urls([o.get("link", "") for o in data.get("organic", [])])
+    LAST_DIAG.append(f"serper: {len(urls)} show links")
+    return urls
+
+
+def _engine_specs(session, q: str):
+    """(name, start delay in seconds, coroutine factory). Fast sources start at once; slower / rate-limited ones
+    start a little later and are never started at all if the fast ones already gave a good answer."""
     bq = quote(f"{q} pocketfm.com show audio series")
     sq = quote(f"{q} site:pocketfm.com")
-    engines = [
-        ("pocketfm-via-jina", f"{JINA}https://pocketfm.com/search?q={quote(q)}", 45, JINA_WAIT),
-        ("bing", f"https://www.bing.com/search?q={bq}", 10, None),
-        ("mojeek", f"https://www.mojeek.com/search?q={quote(q + ' pocketfm audio series')}", 10, None),
-        ("bing-via-jina", f"{JINA}https://www.bing.com/search?q={bq}", 35, None),
-        ("ddg-via-jina", f"{JINA}https://html.duckduckgo.com/html/?q={sq}", 35, None),
-        ("brave", f"https://search.brave.com/search?q={sq}", 10, None),
-        ("yahoo", f"https://search.yahoo.com/search?p={sq}", 10, None),
-        ("pocketfm-direct", f"https://pocketfm.com/search?q={quote(q)}", 10, None),
+    specs = []
+    if API_LOOKUP is not None:
+        specs.append(("pocketfm-api", 0.0, lambda: API_LOOKUP(q)))
+    if INDEX_LOOKUP is not None:
+        specs.append(("index", 0.0, lambda: INDEX_LOOKUP(q)))
+    if SERPER_API_KEY:
+        specs.append(("serper", 0.0, lambda: _serper_urls(session, q)))
+    specs += [
+        ("bing", 0.0, lambda: _engine_page(session, "bing", f"https://www.bing.com/search?q={bq}", 8)),
+        ("mojeek", 0.4, lambda: _engine_page(session, "mojeek", f"https://www.mojeek.com/search?q={quote(q + ' pocketfm audio series')}", 8)),
+        ("brave", 1.0, lambda: _engine_page(session, "brave", f"https://search.brave.com/search?q={sq}", 8)),
+        ("pocketfm-via-jina", 1.5, lambda: _engine_page(session, "pocketfm-via-jina", f"{JINA}https://pocketfm.com/search?q={quote(q)}", 40, JINA_WAIT, True)),
+        ("yahoo", 1.8, lambda: _engine_page(session, "yahoo", f"https://search.yahoo.com/search?p={sq}", 8)),
+        ("bing-via-jina", 2.5, lambda: _engine_page(session, "bing-via-jina", f"{JINA}https://www.bing.com/search?q={bq}", 30, None, True)),
+        ("ddg-via-jina", 3.0, lambda: _engine_page(session, "ddg-via-jina", f"{JINA}https://html.duckduckgo.com/html/?q={sq}", 30, None, True)),
+        ("pocketfm-direct", 3.5, lambda: _engine_page(session, "pocketfm-direct", f"https://pocketfm.com/search?q={quote(q)}", 8)),
     ]
-    for name, eng_url, tmo, hdrs in engines:
-        page = await _get(session, eng_url, label=name, timeout=tmo, headers=hdrs)
-        if not page:
-            continue
-        texts = [page]
-        if "<a " in page:
-            soup = BeautifulSoup(page, "html.parser")
-            texts += [_clean_bing_href(_clean_ddg_href(a["href"])) for a in soup.find_all("a", href=True)]
-        urls = _all_show_urls(texts)
-        LAST_DIAG.append(f"{name}: {len(urls)} show links")
-        if urls:
-            yield name, urls
+    return specs
 
+
+async def _run_engine(name: str, delay: float, factory):
+    try:
+        if delay:
+            await asyncio.sleep(delay)
+        urls = await factory()
+        if name in ("index", "pocketfm-api"):
+            LAST_DIAG.append(f"{name}: {len(urls)} candidates")
+        return name, urls or []
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        LAST_DIAG.append(f"{name}: failed ({type(e).__name__})")
+        return name, []
+
+
+async def _engine_results(session, q: str):
+    """Yield (engine_name, [show urls]) in the order engines FINISH (they run at the same time).
+    Closing the generator cancels engines that are still waiting, so a quick answer never waits for a slow engine."""
+    tasks = [asyncio.create_task(_run_engine(*spec)) for spec in _engine_specs(session, q)]
+    try:
+        for fut in asyncio.as_completed(tasks):
+            name, urls = await fut
+            if urls:
+                yield name, urls
+    finally:
+        for t in tasks:
+            t.cancel()
 
 
 # ---------------------------------------------------------------- english name + language
@@ -378,7 +431,7 @@ def _clean_title(t: str, fallback: str) -> str:
 
 
 def _parse_html(page: str, story_url: str, q: str) -> dict | None:
-    soup = BeautifulSoup(page, "html.parser")
+    soup = _soup(page)
     og_title = soup.find("meta", property="og:title")
     og_image = soup.find("meta", property="og:image")
     og_desc = soup.find("meta", property="og:description")
@@ -485,13 +538,78 @@ def match_score(query: str, title: str, extra: str = "") -> float:
     return score
 
 
-async def _fetch_show(session, story_url: str, q: str) -> dict | None:
-    page = await _get(session, story_url, label="show-page")
-    story = _parse_html(page, story_url, q) if page else None
-    if not story:  # blocked / empty -> let Jina fetch & render it
-        md = await _get(session, JINA + story_url, label="show-page-via-jina", timeout=35)
-        story = _parse_markdown(md, story_url, q) if md else None
-    return story
+def _og(head: str, prop: str) -> str:
+    m = (re.search(r'<meta[^>]+property=["\']%s["\'][^>]*?content=["\']([^"\']*)' % prop, head, re.I)
+         or re.search(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]*?property=["\']%s["\']' % prop, head, re.I))
+    return html.unescape(m.group(1)).strip() if m else ""
+
+
+def _meta_name(head: str, name: str) -> str:
+    m = (re.search(r'<meta[^>]+name=["\']%s["\'][^>]*?content=["\']([^"\']*)' % name, head, re.I)
+         or re.search(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]*?name=["\']%s["\']' % name, head, re.I))
+    return html.unescape(m.group(1)).strip() if m else ""
+
+
+def _light_parse(page: str, story_url: str, q: str) -> dict | None:
+    """Title, language and cover only - read with a few regular expressions (a full parse of a 500 KB page is slow).
+    The complete details are read later, only for the story that is really chosen."""
+    head = page[:90000]
+    raw_title = _og(head, "og:title")
+    if not raw_title:
+        return None
+    desc = _og(head, "og:description") or _meta_name(head, "description")
+    hints = f"{desc} {_meta_name(head, 'description')} {_meta_name(head, 'keywords')}"
+    ep = re.search(r'href="((?:https://pocketfm\.com)?/episode/[^"]+)"', page)
+    return {
+        "light": True, "_page": page,
+        "match_title": raw_title, "match_text": f"{raw_title} {desc}",
+        "native_title": _native_title(raw_title),
+        "title": _english_title(_clean_title(raw_title, q), story_url),
+        "photo": _og(head, "og:image") or None,
+        "description": desc[:600],
+        "language": _detect_language(page, hints, raw_title, desc),
+        "plays_n": 0.0, "total_episodes": 0, "extra_episodes": 0,
+        "first_episode_url": (("https://pocketfm.com" + ep.group(1)) if ep and ep.group(1).startswith("/") else (ep.group(1) if ep else "")),
+        "url": story_url,
+    }
+
+
+async def _fetch_raw(session, url: str):
+    page = await _get(session, url, label="show-page")
+    if page and "og:title" in page[:90000]:
+        return "html", page
+    md = await _get(session, JINA + url, label="show-page-via-jina", timeout=35)   # blocked / empty -> let Jina read it
+    return ("md", md) if md else (None, None)
+
+
+async def _fetch_show(session, story_url: str, q: str, light: bool = False) -> dict | None:
+    kind, text = await _fetch_raw(session, story_url)
+    if not kind:
+        return None
+    if kind == "html":
+        return _light_parse(text, story_url, q) if light else await asyncio.to_thread(_parse_html, text, story_url, q)
+    return await asyncio.to_thread(_parse_markdown, text, story_url, q)
+
+
+async def complete_story(story: dict) -> dict:
+    """A 'light' list entry -> the full story (episodes, plays, rating, author ...). Reuses the page already downloaded."""
+    if not story.get("light"):
+        for k in ("match_title", "match_text", "_page"):
+            story.pop(k, None)
+        return story
+    url, page = story["url"], story.get("_page")
+    full = await asyncio.to_thread(_parse_html, page, url, story.get("title", "")) if page else None
+    if not full:
+        full = await _fetch_show(shared_session(), url, story.get("title", ""))
+    if not full:
+        for k in ("light", "_page", "match_title", "match_text"):
+            story.pop(k, None)
+        return story
+    for k in ("match_title", "match_text"):
+        full.pop(k, None)
+    if "score" in story:
+        full["score"] = story["score"]
+    return full
 
 
 # ---------------------------------------------------------------- public API
@@ -572,60 +690,75 @@ async def search_pocketfm(query: str, min_score: float | None = None) -> dict | 
 
 async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10) -> list[dict]:
     """Every show that plausibly matches the typed name (other language versions, similar names), best first.
-    Pages are read in parallel, so a list of 10 takes about as long as one lookup.
-    Each returned story has the extra key 'score'."""
+    Speed: engines run at the same time, known shows are taken from our own database, unknown pages are only
+    skimmed (light parse), and we stop as soon as there are two good matches or one exact match."""
     LAST_DIAG.clear()
     q_orig = query.strip()
     if not q_orig:
         return []
     q = to_english(q_orig)
     variants = [q] if q == q_orig else [q, q_orig]
+    session = shared_session()
 
-    async with aiohttp.ClientSession(headers=HEADERS) as session:
-        direct = _first_show_url([q_orig])
-        if direct:                                    # a pasted link is exact: no guessing
-            story = await _fetch_show(session, direct, q)
-            if not story:
-                return []
-            for k in ("match_title", "match_text"):
-                story.pop(k, None)
-            story["score"] = 1.0
-            return [story]
+    direct = _first_show_url([q_orig])
+    if direct:                                        # a pasted link is exact: no guessing
+        story = await _fetch_show(session, direct, q)
+        if not story:
+            return []
+        for k in ("match_title", "match_text"):
+            story.pop(k, None)
+        story["score"] = 1.0
+        return [story]
 
-        words = _words(q)
-        sub_queries = [q]
-        if len(words) >= 3:
-            sub_queries.append(" ".join(words[:2]))
-        if len(words) >= 2 and len(words[0]) >= 4:
-            sub_queries.append(words[0])
+    words = _words(q)
+    sub_queries = [q]
+    if len(words) >= 3:
+        sub_queries.append(" ".join(words[:2]))
+    if len(words) >= 2 and len(words[0]) >= 4:
+        sub_queries.append(words[0])
 
-        def slug_score(u: str) -> float:
-            parts = u.split("/show/")[-1].split("/")
-            return SequenceMatcher(None, _slugify(q), parts[0]).ratio() if len(parts) > 1 else 0.0
+    def slug_of(u: str) -> str:
+        parts = u.split("/show/")[-1].split("/")
+        return parts[0] if len(parts) > 1 else ""
 
-        sem = asyncio.Semaphore(5)
-        checked: set[str] = set()
-        found: dict[str, tuple[float, dict]] = {}
+    sem = asyncio.Semaphore(6)
+    checked: set[str] = set()
+    found: dict[str, tuple[float, dict]] = {}
 
-        async def verify(u: str):
+    async def verify(u: str):
+        story, extra = None, ""
+        if CACHE_LOOKUP is not None:
+            try:
+                story = await CACHE_LOOKUP(u)
+            except Exception:
+                story = None
+        if story:                                     # already stored: no web request, no parsing
+            story = dict(story)
+            story["match_title"] = story.get("title", "")
+            extra = f"{story.get('native_title', '')} {story.get('description', '')}"
+        else:
             async with sem:
-                story = await _fetch_show(session, u, q)
+                story = await _fetch_show(session, u, q, light=True)
             if not story:
                 return u, None, 0.0
-            slug_words = u.split("/show/")[-1].split("/")[0].replace("-", " ")
             extra = story.get("match_text", "")
-            sc = max(
-                match_score(v, t, extra)
-                for v in variants
-                for t in (story.get("match_title") or story["title"], story["title"], slug_words)
-            )
-            return u, story, sc
+        slug_words = slug_of(u).replace("-", " ")
+        sc = max(
+            match_score(v, t, extra)
+            for v in variants
+            for t in (story.get("match_title") or story["title"], story["title"], slug_words)
+        )
+        return u, story, sc
 
-        done = False
-        for sub in dict.fromkeys(sub_queries):
-            async for name, urls in _engine_results(session, sub):
-                batch = [u for u in sorted(urls, key=slug_score, reverse=True)[:10]
-                         if u not in checked][: max(0, 16 - len(checked))]
+    done = False
+    for sub in dict.fromkeys(sub_queries):
+        async with aclosing(_engine_results(session, sub)) as results:
+            async for name, urls in results:
+                with_slug = sorted((u for u in urls if slug_of(u) and u not in checked),
+                                   key=lambda u: SequenceMatcher(None, _slugify(q), slug_of(u)).ratio(), reverse=True)
+                with_slug = [u for u in with_slug if SequenceMatcher(None, _slugify(q), slug_of(u)).ratio() >= 0.3][:8]
+                slugless = [u for u in urls if not slug_of(u) and u not in checked][:3]
+                batch = (with_slug + slugless)[: max(0, 16 - len(checked))]
                 checked.update(batch)
                 for u, story, sc in await asyncio.gather(*(verify(u) for u in batch)):
                     if story and sc >= min_score:
@@ -633,19 +766,19 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
                             story.pop(k, None)
                         story["score"] = round(sc, 3)
                         found[u] = (sc, story)
-                good = [1 for sc, _ in found.values() if sc >= 0.6]
-                LAST_DIAG.append(f"{name}: {len(batch)} pages read, {len(good)} good matches so far")
-                if len(good) >= 6 or len(checked) >= 16 or (len(good) >= 1 and any(sc >= 0.9 for sc, _ in found.values())
-                                                           and len(checked) >= 6):
+                good = sum(1 for sc, _ in found.values() if sc >= 0.6)
+                exact = any(sc >= 0.9 for sc, _ in found.values())
+                LAST_DIAG.append(f"{name}: {len(batch)} checked, {good} good so far")
+                if good >= 2 or (exact and len(checked) >= 2) or len(checked) >= 16:
                     done = True
                     break
-            if done:
-                break
+        if done:
+            break
 
-        ranked = sorted(found.values(), key=lambda t: (round(t[0] * 20) / 20, t[1].get("plays_n", 0.0)), reverse=True)
-        if not ranked:
-            LAST_DIAG.append(f"no candidate reached {min_score:.2f} ({len(checked)} pages checked)")
-        return [st for _, st in ranked[:limit]]
+    ranked = sorted(found.values(), key=lambda t: (round(t[0] * 20) / 20, t[1].get("plays_n", 0.0)), reverse=True)
+    if not ranked:
+        LAST_DIAG.append(f"no candidate reached {min_score:.2f} ({len(checked)} pages checked)")
+    return [st for _, st in ranked[:limit]]
 
 
 async def debug_search(query: str) -> tuple[str, list[str]]:
@@ -661,8 +794,7 @@ async def refresh_story(story: dict) -> dict | None:
     url = story.get("url")
     if not url:
         return None
-    async with aiohttp.ClientSession(headers=HEADERS) as session:
-        new = await _fetch_show(session, url, story.get("title", ""))
+    new = await _fetch_show(shared_session(), url, story.get("title", ""))
     if new:
         for k in ("match_title", "match_text"):
             new.pop(k, None)
@@ -771,8 +903,7 @@ async def fetch_feed(limit_per_section: int = 12) -> dict[str, list[dict]]:
 
 
 async def fetch_story_from_url(url: str, title_hint: str = "") -> dict | None:
-    async with aiohttp.ClientSession(headers=HEADERS) as session:
-        story = await _fetch_show(session, url, title_hint)
+    story = await _fetch_show(shared_session(), url, title_hint)
     if story:
         for k in ("match_title", "match_text"):
             story.pop(k, None)

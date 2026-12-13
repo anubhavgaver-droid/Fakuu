@@ -31,7 +31,10 @@ _CHILD = re.compile(r"https?://[^\s<>\"']+?(?:\.xml(?:\.gz)?|/sitemap[^\s<>\"']*
 
 # ---------------------------------------------------------------- lookup used by the search
 async def lookup(q: str) -> list[str]:
-    docs = await index_find(q)
+    try:
+        docs = await asyncio.wait_for(index_find(q), 3)     # a slow database must not slow the answer down
+    except asyncio.TimeoutError:
+        return []
     if not docs:
         return []
     scored = sorted(
