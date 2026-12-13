@@ -24,6 +24,7 @@ from utils.cards import ALL_COMMANDS, send_story_card, miniapp_button, get_bot_u
 from utils.autodelete import schedule_delete
 from utils.reactions import random_reaction
 from utils.suggest import suggest, present
+from utils import jobs
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -175,9 +176,11 @@ async def handle_text(client: Client, message: Message):
 
 
 # ---------------------------------------------------------------- group search (story names only)
-GROUP_COOLDOWN = 10  # seconds per user
-_LAST_GROUP_SEARCH: dict[int, float] = {}
 _SEEN_GROUPS: set[int] = set()
+_RECENT: dict[tuple[int, str], float] = {}     # same name in the same group within a few seconds = one search
+_PENDING: dict[int, int] = {}                  # searches of one person that are waiting / running
+DUPLICATE_WINDOW = 15
+MAX_PENDING_PER_USER = 4
 
 
 async def _delete_later(msg: Message, seconds: int):
@@ -203,6 +206,8 @@ async def _typing(client: Client, chat_id: int, stop: asyncio.Event):
 
 @Client.on_message(filters.group & filters.text & ~filters.command(ALL_COMMANDS) & ~filters.bot)
 async def handle_group_text(client: Client, message: Message):
+    """Decides in a blink whether this is a story search and hands it to the job queue.
+    It never waits for the search itself, so every message gets looked at - in every group, at the same time."""
     if not message.from_user:
         return
     text = (message.text or "").strip()
@@ -238,10 +243,24 @@ async def handle_group_text(client: Client, message: Message):
         return                 # normal chat -> the bot stays completely quiet
 
     now = time.time()
-    if now - _LAST_GROUP_SEARCH.get(user_id, 0) < GROUP_COOLDOWN:
+    dupe = (chat_id, text.lower())
+    if now - _RECENT.get(dupe, 0) < DUPLICATE_WINDOW:      # the very same name just asked in this group
         return
-    _LAST_GROUP_SEARCH[user_id] = now
+    _RECENT[dupe] = now
+    if len(_RECENT) > 2000:
+        for k in [k for k, t in _RECENT.items() if now - t > 120]:
+            _RECENT.pop(k, None)
 
+    if _PENDING.get(user_id, 0) >= MAX_PENDING_PER_USER:   # one person cannot flood the queue
+        return
+    _PENDING[user_id] = _PENDING.get(user_id, 0) + 1
+
+    if not jobs.submit(_group_job, client, message, text, mode, settings, user_id, timeout=75):
+        _PENDING[user_id] -= 1                             # queue completely full (very rare)
+
+
+async def _group_job(client: Client, message: Message, text: str, mode: str, settings: dict, user_id: int):
+    chat_id = message.chat.id
     log.info("Group search (%s) in %s from %s: %r", mode, chat_id, user_id, text)
     shown = text if len(text) <= 60 else text[:57] + "..."
     status = None
@@ -266,6 +285,7 @@ async def handle_group_text(client: Client, message: Message):
         kind, sent, _ = await present(client, message, text, cands)
         if status:
             await status.delete()
+            status = None
         if kind == "card" and settings["reactions"]:   # random emoji reaction on the message that found the story
             try:
                 await message.react(random_reaction())
@@ -273,17 +293,27 @@ async def handle_group_text(client: Client, message: Message):
                 log.debug("reaction failed: %r", e)
         if sent and settings["delete_after"]:
             await schedule_delete(chat_id, [sent.id], settings["delete_after"])
+    except asyncio.CancelledError:                     # took too long
+        if status:
+            try:
+                await status.edit_text("⌛ This is taking too long. Please try again.")
+                asyncio.create_task(_delete_later(status, 10))
+            except Exception:
+                pass
+        raise
     except Exception:
         log.exception("group search failed for %r", text)
         if status:
             try:
-                await status.delete()
+                await status.edit_text("⚠️ Something went wrong. Please try again.")
+                asyncio.create_task(_delete_later(status, 10))
             except Exception:
                 pass
     finally:
         stop.set()
         if typing_task:
             typing_task.cancel()
+        _PENDING[user_id] = max(0, _PENDING.get(user_id, 1) - 1)
 
 
 # ---------------------------------------------------------------- owner: extra episodes
