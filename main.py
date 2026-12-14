@@ -11,7 +11,7 @@ from info import API_ID, API_HASH, BOT_TOKEN, PORT
 from utils.refresher import refresh_loop
 from utils.feed import feed_loop
 from utils.autodelete import autodelete_loop
-from utils import showindex, apiprobe, jobs  # noqa: F401  (apiprobe installs Pocket FM's own search as a source)
+from utils import showindex, apiprobe, jobs, apify  # noqa: F401  (apiprobe installs Pocket FM's own search as a source)
 from utils import state
 from database.mongo import ensure_keys
 from web import router as web_router

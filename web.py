@@ -131,12 +131,13 @@ async def api_groups(x_init_data: str = Header(default="")):
     groups = await list_manageable_groups(uid, uid == OWNER)
     return {"groups": [
         {"chat_id": g["chat_id"], "title": g["title"] or f"Group {g['chat_id']}",
-         **{k: g[k] for k in ("enabled", "delete_after", "btn_miniapp", "btn_listen", "reactions", "btn_style")}}
+         **{k: g[k] for k in ("enabled", "delete_after", "btn_miniapp", "btn_listen", "reactions", "btn_style",
+                              "pf_pocketfm", "pf_pratilipi")}}
         for g in groups
     ]}
 
 
-BOOL_FIELDS = {"enabled", "btn_miniapp", "btn_listen", "reactions"}
+BOOL_FIELDS = {"enabled", "btn_miniapp", "btn_listen", "reactions", "pf_pocketfm", "pf_pratilipi"}
 DELAYS = {0, 60, 120, 300, 600, 3600}
 STYLES = {"default", "success", "primary", "danger"}
 
@@ -160,6 +161,10 @@ async def api_set_group(chat_id: int, body: SettingIn, x_init_data: str = Header
         pass
     else:
         raise HTTPException(status_code=400, detail="Invalid setting.")
+    if f in ("pf_pocketfm", "pf_pratilipi") and v is False:
+        other = "pf_pratilipi" if f == "pf_pocketfm" else "pf_pocketfm"
+        if not (await get_group_settings(chat_id))[other]:
+            raise HTTPException(status_code=400, detail="Keep at least one platform on.")
     await set_group_setting(chat_id, f, v)
     st = await get_group_settings(chat_id)
     return {"ok": True, f: st[f]}
