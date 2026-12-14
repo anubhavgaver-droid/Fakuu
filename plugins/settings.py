@@ -12,7 +12,8 @@ from database.mongo import (
 from utils.buttons import btn
 from utils.perms import can_manage
 from utils.cards import rich_enabled, invalidate_rich_flag, profile_name
-from utils import showindex, apiprobe
+from utils import showindex, apiprobe, apify, pratilipi
+from utils.platforms import NAMES
 
 log = logging.getLogger("settings")
 
@@ -40,6 +41,7 @@ async def _panel(chat_id: int):
         "⚙️ **Group Settings**\n\n"
         f"🗑 Auto-delete found stories: **{_label(st['delete_after'])}**\n"
         f"🔍 Story search: **{_onoff(st['enabled'])}**\n"
+        f"📻 Platforms: Pocket FM {'✅' if st['pf_pocketfm'] else '❌'}  ·  Pratilipi FM {'✅' if st['pf_pratilipi'] else '❌'}\n"
         f"📱 Mini App button: **{_onoff(st['btn_miniapp'])}**\n"
         f"▶️ Listen Episode 1 button: **{_onoff(st['btn_listen'])}**\n"
         f"😀 Random reaction on found stories: **{_onoff(st['reactions'])}**\n"
@@ -58,6 +60,7 @@ async def _panel(chat_id: int):
         [delay_btn(s, n) for s, n in DELAYS[:3]],
         [delay_btn(s, n) for s, n in DELAYS[3:]],
         [toggle("Story search", st["enabled"], "gs:t")],
+        [toggle("Pocket FM", st["pf_pocketfm"], "gs:a"), toggle("Pratilipi FM", st["pf_pratilipi"], "gs:b")],
         [toggle("Mini App button", st["btn_miniapp"], "gs:m"), toggle("Listen button", st["btn_listen"], "gs:l")],
         [toggle("Reactions", st["reactions"], "gs:r"),
          btn(f"Colour: {COLOR_NAMES.get(st['btn_style'], 'Default')}", callback_data="gs:c",
@@ -91,6 +94,13 @@ async def settings_cb(client: Client, query: CallbackQuery):
     kind = parts[1]
     if kind == "d":
         await set_group_setting(chat_id, "delete_after", int(parts[2]))
+    elif kind in ("a", "b"):
+        field = "pf_pocketfm" if kind == "a" else "pf_pratilipi"
+        other = "pf_pratilipi" if kind == "a" else "pf_pocketfm"
+        if st[field] and not st[other]:          # turning off the only platform -> nothing could be searched
+            await query.answer("Keep at least one platform ON (or switch Story search OFF).", show_alert=True)
+            return
+        await set_group_setting(chat_id, field, not st[field])
     elif kind in ("t", "m", "l", "r"):
         field = {"t": "enabled", "m": "btn_miniapp", "l": "btn_listen", "r": "reactions"}[kind]
         await set_group_setting(chat_id, field, not st[field])
@@ -223,3 +233,77 @@ async def probe_cmd(client: Client, message: Message):
     if len(report) > 3800:
         report = report[:3800] + "\n..."
     await wait.edit_text(report, disable_web_page_preview=True)
+
+
+@Client.on_message(filters.command("apify"))
+async def apify_cmd(client: Client, message: Message):
+    """Owner: shows whether the paid last-resort search is on, and tests it with a name (/apify Story Name)."""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    name = " ".join(message.command[1:]).strip()
+    if not apify.enabled():
+        await message.reply_text(
+            "💤 Last-resort search is **off**.\n\n"
+            "Create a free account on apify.com, copy your API token, and add it on Render as the variable "
+            "`APIFY_TOKEN`. It is used only when no other source finds a story."
+        )
+        return
+    if not name:
+        await message.reply_text(f"✅ Last-resort search is **on**.\n{apify.usage_text()}\n\nTest: /apify Story Name")
+        return
+    wait = await message.reply_text("🔎 Asking the service...")
+    try:
+        items = await apify.search_items(name, 6)
+    except Exception as e:
+        await wait.edit_text(f"❌ {e}")
+        return
+    lines = [f"• {it.get('title', '?')} | {it.get('plays', '-')} plays | {str(it.get('show_id') or it.get('entity_id'))[:12]}"
+             for it in items[:6]]
+    await wait.edit_text(f"Results for **{name}** ({len(items)}):\n" + ("\n".join(lines) or "nothing") + f"\n\n{apify.usage_text()}")
+
+
+@Client.on_message(filters.command("platform"))
+async def platform_cmd(client: Client, message: Message):
+    """Owner: which platform(s) the owner's private searches use.  /platform pocketfm | pratilipi | both"""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    arg = message.command[1].lower() if len(message.command) > 1 else ""
+    choices = {"pocketfm": ["pocketfm"], "pocket": ["pocketfm"], "pratilipi": ["pratilipi"], "both": ["pocketfm", "pratilipi"]}
+    if arg in choices:
+        await set_bot_setting("pm_platforms", choices[arg])
+    from database.mongo import get_bot_setting
+    cur = await get_bot_setting("pm_platforms", None) or ["pocketfm"]
+    await message.reply_text(
+        "📻 **Platforms for your private searches:** " + ", ".join(NAMES[p] for p in cur) +
+        "\n\n/platform pocketfm\n/platform pratilipi\n/platform both\n\n"
+        "Groups choose their own platforms in /settings."
+    )
+
+
+@Client.on_message(filters.command("pratilipi"))
+async def pratilipi_cmd(client: Client, message: Message):
+    """Owner: test Pratilipi FM. /pratilipi <story link>  shows what could be read from the page;  /pratilipi <name>  searches."""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    arg = " ".join(message.command[1:]).strip()
+    if not arg:
+        await message.reply_text(
+            "Usage:\n/pratilipi <story link> - shows what I can read from that page\n/pratilipi <story name> - searches by name\n\n"
+            f"Known Pratilipi FM hosts: {', '.join(pratilipi.HOSTS)}\n(change with the PRATILIPI_HOSTS variable on Render)"
+        )
+        return
+    wait = await message.reply_text("🔎 Looking...")
+    from utils import pocketfm as P
+    P.LAST_DIAG.clear()
+    links = pratilipi.urls_in(arg)
+    if links:
+        story = await pratilipi.fetch_story(P.shared_session(), links[0], "")
+        if not story:
+            await wait.edit_text("❌ Couldn't read that page.\n" + "\n".join(P.LAST_DIAG[-8:]))
+            return
+        keys = ["title", "language", "total_episodes", "status", "plays", "rating", "author", "genre", "photo"]
+        await wait.edit_text("✅ Read from the page:\n" + "\n".join(f"• {k}: {story.get(k) or '—'}" for k in keys), disable_web_page_preview=True)
+        return
+    cands = await pratilipi.search_candidates(arg, min_score=0.4, limit=6)
+    lines = [f"• {c['title']} ({c.get('language') or '?'}) score {c['score']:.2f}" for c in cands]
+    await wait.edit_text(f"Results for **{arg}**:\n" + ("\n".join(lines) or "nothing") + "\n\n" + "\n".join(P.LAST_DIAG[-8:]))

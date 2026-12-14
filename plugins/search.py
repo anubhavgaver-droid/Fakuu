@@ -17,6 +17,7 @@ from database.mongo import (
     mark_user_fetched,
     get_group_settings,
     register_group,
+    get_bot_setting,
 )
 from utils.pocketfm import debug_search, to_english, LAST_DIAG
 from utils.chat import start_chat
@@ -25,6 +26,7 @@ from utils.autodelete import schedule_delete
 from utils.reactions import random_reaction
 from utils.suggest import suggest, present
 from utils import jobs
+from utils.platforms import link_platform, enabled_platforms
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -155,7 +157,9 @@ async def handle_text(client: Client, message: Message):
         shown = text if len(text) <= 60 else text[:57] + "..."
         status = await message.reply_text(f"🔍 Searching **{shown}** ...")
 
-        cands = await suggest(text, min_score=0.5)
+        lp = link_platform(text)                       # a pasted link decides the platform by itself
+        platforms = [lp] if lp else (await get_bot_setting("pm_platforms", None) or ["pocketfm"])
+        cands = await suggest(text, min_score=0.5, platforms=platforms)
         if not cands:
             msg = (
                 f"❌ No story found for **{shown}**.\n"
@@ -168,7 +172,7 @@ async def handle_text(client: Client, message: Message):
             return
 
         await status.delete()
-        await present(client, message, text, cands, is_owner_pm=True)
+        await present(client, message, text, cands, is_owner_pm=True, show_platform=len(platforms) > 1)
 
     except Exception:
         log.exception("handle_text failed for query %r", text)
@@ -213,7 +217,8 @@ async def handle_group_text(client: Client, message: Message):
     text = (message.text or "").strip()
     chat_id = message.chat.id
     user_id = message.from_user.id
-    is_link = "pocketfm.com/show/" in text
+    link_plat = link_platform(text)
+    is_link = link_plat is not None
 
     # --- cheap checks first (no database, no web) ---
     if not is_link and (len(text) < 3 or len(text) > 60 or "\n" in text):
@@ -230,9 +235,14 @@ async def handle_group_text(client: Client, message: Message):
     settings = await get_group_settings(chat_id)
     if not settings["enabled"]:
         return
+    platforms = enabled_platforms(settings)               # this group's platforms only -> less load
+    if not platforms or (link_plat and link_plat not in platforms):
+        return
+    if link_plat:
+        platforms = [link_plat]
 
     # --- decide: is this really a story search? ---
-    known_key = None if is_link else await known_story_key(text)   # instant: a title we already know
+    known_key = None if is_link else await known_story_key(text, platforms=platforms)   # instant: a title we already know
     if known_key:
         mode = "known"
     elif is_link:
@@ -255,11 +265,12 @@ async def handle_group_text(client: Client, message: Message):
         return
     _PENDING[user_id] = _PENDING.get(user_id, 0) + 1
 
-    if not jobs.submit(_group_job, client, message, text, mode, settings, user_id, timeout=75):
+    if not jobs.submit(_group_job, client, message, text, mode, settings, user_id, platforms, timeout=75):
         _PENDING[user_id] -= 1                             # queue completely full (very rare)
 
 
-async def _group_job(client: Client, message: Message, text: str, mode: str, settings: dict, user_id: int):
+async def _group_job(client: Client, message: Message, text: str, mode: str, settings: dict, user_id: int,
+                     platforms: list[str]):
     chat_id = message.chat.id
     log.info("Group search (%s) in %s from %s: %r", mode, chat_id, user_id, text)
     shown = text if len(text) <= 60 else text[:57] + "..."
@@ -274,7 +285,7 @@ async def _group_job(client: Client, message: Message, text: str, mode: str, set
             typing_task = asyncio.create_task(_typing(client, chat_id, stop))
 
         # unknown names must match strongly, so normal words never produce a list
-        cands = await suggest(text, min_score=0.8 if mode == "unknown" else 0.6)
+        cands = await suggest(text, min_score=0.8 if mode == "unknown" else 0.6, platforms=platforms)
 
         if not cands:
             if status:  # only a real search (known name / link) is allowed to answer "not found"
@@ -282,7 +293,7 @@ async def _group_job(client: Client, message: Message, text: str, mode: str, set
                 asyncio.create_task(_delete_later(status, 10))
             return
 
-        kind, sent, _ = await present(client, message, text, cands)
+        kind, sent, _ = await present(client, message, text, cands, show_platform=len(platforms) > 1)
         if status:
             await status.delete()
             status = None
