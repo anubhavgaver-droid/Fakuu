@@ -31,6 +31,8 @@ _ID_IN_URL = re.compile(r"/show/(?:[^/]+/)?([a-f0-9]{40})", re.I)
 def key_for(story: dict) -> str:
     """Key of a story: the first 12 characters of Pocket FM's own show id (unique per show and per language version);
     stories added by hand (no url) fall back to a key made from the title."""
+    if story.get("platform") == "pratilipi" and story.get("url"):
+        return hashlib.md5(story["url"].split("?")[0].lower().encode("utf-8")).hexdigest()[:12]
     m = _ID_IN_URL.search(story.get("url") or "")
     return m.group(1).lower()[:12] if m else story_key(story["title"])
 
@@ -201,14 +203,15 @@ async def mark_user_fetched(key: str):
     await stories_col.update_one({"key": key, "feed_only": True}, {"$set": {"feed_only": False}})
 
 
-async def all_titles(limit: int = 5000):
-    """(key, name) for every stored story title AND every alias people typed for it."""
-    cur = stories_col.find({}, {"title": 1, "key": 1, "aliases": 1}).limit(limit)
+async def all_titles(limit: int = 8000):
+    """(key, name, platform) for every stored story title AND every alias people typed for it."""
+    cur = stories_col.find({}, {"title": 1, "key": 1, "aliases": 1, "platform": 1}).limit(limit)
     out = []
     async for d in cur:
         key = d.get("key") or story_key(d["title"])
-        out.append((key, d["title"]))
-        out.extend((key, a) for a in d.get("aliases", []))
+        plat = d.get("platform") or "pocketfm"
+        out.append((key, d["title"], plat))
+        out.extend((key, a, plat) for a in d.get("aliases", []))
     return out
 
 
@@ -240,6 +243,8 @@ DEFAULT_GROUP = {
     "btn_listen": True,       # "Listen Episode 1" button
     "reactions": True,        # random emoji reaction on a message that found a story
     "btn_style": "success",   # colour of the Contact / group button: default | success | primary | danger
+    "pf_pocketfm": True,      # platforms this group searches (fewer platforms = less load)
+    "pf_pratilipi": False,
     "title": "", "added_by": None, "creator_id": None,
 }
 
