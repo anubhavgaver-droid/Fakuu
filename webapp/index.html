@@ -112,6 +112,28 @@
   .skb{flex:0 0 100%;height:196px;border-radius:22px;background:linear-gradient(100deg,var(--chip) 30%,rgba(255,255,255,.09) 50%,var(--chip) 70%);background-size:220% 100%;animation:shm 1.3s linear infinite}
   @keyframes shm{to{background-position:-220% 0}}
 
+
+  /* settings */
+  .right{display:flex;align-items:center;gap:12px}
+  .gear{background:var(--bg2);border:1px solid var(--line);color:var(--text);border-radius:12px;width:36px;height:36px;font-size:18px;cursor:pointer}
+  .setwrap{padding:12px 14px 0}
+  .sel{width:100%;padding:13px 12px;border-radius:14px;border:1px solid var(--line);background:var(--bg2);color:var(--text);font-size:15px;margin-bottom:12px}
+  .card2{background:var(--bg2);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+  .srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
+  .srow:last-child{border-bottom:0}
+  .srow small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+  .sw{appearance:none;-webkit-appearance:none;width:50px;height:30px;border-radius:15px;background:var(--chip);position:relative;transition:background .2s;flex:none;border:0;outline:0}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 2px 6px rgba(0,0,0,.3)}
+  .sw:checked{background:#2ecc71}
+  .sw:checked::after{transform:translateX(20px)}
+  .seg{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 14px}
+  .seg button{border:1px solid var(--line);background:var(--chip);color:var(--text);border-radius:12px;padding:8px 12px;font-size:13px;cursor:pointer}
+  .seg button.on{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff;border-color:transparent}
+  .stitle{padding:14px 16px 8px;font-weight:700;font-size:14px}
+  .note{color:var(--muted);font-size:12.5px;line-height:1.5;padding:12px 4px}
+  .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:12px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:40}
+  .toast.show{opacity:1}
+
   /* detail sheet */
   .overlay{position:fixed;inset:0;background:rgba(3,4,10,.62);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
   .overlay.show{opacity:1;pointer-events:auto}
@@ -138,7 +160,7 @@
 <div class="ptr" id="ptr"><i></i></div>
 
 <header>
-  <div class="top"><h1>Story Library</h1><div class="live"><span class="dot"></span>Live</div></div>
+  <div class="top"><h1>Story Library</h1><div class="right"><button class="gear" id="gear" hidden aria-label="Settings">⚙</button><div class="live"><span class="dot"></span>Live</div></div></div>
   <label class="search">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input id="q" type="search" placeholder="Search stories" autocomplete="off">
@@ -183,7 +205,18 @@
     <div class="state" id="listState" hidden></div>
     <div class="foot" id="listFoot"><div class="spin" id="listSpin"></div></div>
   </div>
+
+  <!-- SETTINGS (owner / group creator / person who added the bot) -->
+  <div id="settingsView" hidden>
+    <div class="back"><button id="setBack" aria-label="Back">‹</button><span>Group settings</span></div>
+    <div class="setwrap">
+      <select class="sel" id="grpSel"></select>
+      <div class="card2" id="setBody"></div>
+      <div class="note" id="setNote"></div>
+    </div>
+  </div>
 </main>
+<div class="toast" id="toast"></div>
 
 <div class="overlay" id="overlay"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true">
@@ -409,18 +442,18 @@ for (const g of [$('allGrid'), $('listGrid')]) g.addEventListener('click', e => 
 // ---------------------------------------------------------------- navigation
 function showList(title, params) {
   listParams = params; $('listTitle').textContent = title;
-  $('home').hidden = true; $('listView').hidden = false; window.scrollTo(0, 0);
+  $('home').hidden = true; $('settingsView').hidden = true; $('listView').hidden = false; window.scrollTo(0, 0);
   updateBack(); listGrid.first();
 }
 function showHome() {
-  $('listView').hidden = true; $('home').hidden = false;
+  $('listView').hidden = true; $('settingsView').hidden = true; $('home').hidden = false;
   if ($('q').value) $('q').value = '';
   updateBack();
 }
 $('backBtn').addEventListener('click', showHome);
 function updateBack() {
   if (!tg) return;
-  if (sheet.classList.contains('show') || !$('listView').hidden) tg.BackButton.show(); else tg.BackButton.hide();
+  if (sheet.classList.contains('show') || !$('listView').hidden || !$('settingsView').hidden) tg.BackButton.show(); else tg.BackButton.hide();
 }
 if (tg) tg.BackButton.onClick(() => { if (sheet.classList.contains('show')) closeSheet(); else showHome(); });
 
@@ -466,6 +499,60 @@ $('contact').addEventListener('click', () => {
   else window.location.href = link;
 });
 
+
+// ---------------------------------------------------------------- settings (who can manage a group)
+let canManage = false, groupsData = [];
+async function apiSend(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Init-Data': (tg && tg.initData) || '' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('http ' + r.status);
+  return r.json();
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1600); }
+async function checkManage() {
+  try { const d = await apiGet('/api/me'); canManage = !!d.manage; $('gear').hidden = !canManage; } catch (e) {}
+}
+const SWITCHES = [
+  ['enabled', 'Story search', 'Find stories when someone types a name'],
+  ['pf_pocketfm', 'Pocket FM', 'Search Pocket FM stories in this group'],
+  ['pf_pratilipi', 'Pratilipi FM', 'Search Pratilipi FM stories in this group'],
+  ['btn_miniapp', 'Mini App button', 'Show "Open Mini App" under the story'],
+  ['btn_listen', 'Listen Episode 1 button', 'Show the listen button under the story'],
+  ['reactions', 'Random reaction', 'React with a random emoji when a story is found'],
+];
+const DELAY_OPTS = [[0, 'Off'], [60, '1 min'], [120, '2 min'], [300, '5 min'], [600, '10 min'], [3600, '1 hour']];
+const COLOR_OPTS = [['default', 'Default'], ['success', '🟢 Green'], ['primary', '🔵 Blue'], ['danger', '🔴 Red']];
+
+function renderSettings() {
+  const g = groupsData.find(x => String(x.chat_id) === $('grpSel').value) || groupsData[0];
+  if (!g) { $('setBody').innerHTML = '<div class="state"><b>No groups yet</b>Add the bot to a group and it will appear here.</div>'; return; }
+  const sw = SWITCHES.map(([f, t, s]) => `<label class="srow"><span>${t}<small>${s}</small></span><input class="sw" type="checkbox" data-f="${f}" ${g[f] ? 'checked' : ''}></label>`).join('');
+  const seg = (f, opts) => `<div class="seg">${opts.map(([v, n]) => `<button data-f="${f}" data-v="${v}" class="${g[f] === v ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  $('setBody').innerHTML = sw + `<div class="stitle">Auto-delete found stories</div>${seg('delete_after', DELAY_OPTS)}<div class="stitle">Story button colour</div>${seg('btn_style', COLOR_OPTS)}`;
+  $('setNote').textContent = 'Only the group owner and the person who added the bot can change these. The person on the story button is set in the group with /setbutton.';
+}
+async function save(field, value) {
+  const g = groupsData.find(x => String(x.chat_id) === $('grpSel').value); if (!g) return;
+  const old = g[field]; g[field] = value; renderSettings();
+  try { await apiSend('/api/groups/' + g.chat_id, { field, value }); toast('Saved'); }
+  catch (e) { g[field] = old; renderSettings(); toast(String(e.message).includes('400') ? 'Keep at least one platform on' : "Couldn't save"); }
+}
+$('setBody').addEventListener('change', e => { const f = e.target.dataset.f; if (f) save(f, e.target.checked); });
+$('setBody').addEventListener('click', e => {
+  const b = e.target.closest('button[data-f]'); if (!b) return;
+  const f = b.dataset.f; save(f, f === 'delete_after' ? Number(b.dataset.v) : b.dataset.v);
+});
+$('grpSel').addEventListener('change', renderSettings);
+async function showSettings() {
+  $('home').hidden = true; $('listView').hidden = true; $('settingsView').hidden = false; window.scrollTo(0, 0); updateBack();
+  try {
+    groupsData = (await apiGet('/api/groups')).groups;
+    $('grpSel').innerHTML = groupsData.map(g => `<option value="${g.chat_id}">${esc(g.title)}</option>`).join('');
+    renderSettings();
+  } catch (e) { $('setBody').innerHTML = '<div class="state"><b>Couldn\'t load</b>Please try again.</div>'; }
+}
+$('gear').addEventListener('click', showSettings);
+$('setBack').addEventListener('click', () => showHome());
+
 // ---------------------------------------------------------------- refresh: pull down + every 20 s
 async function refreshAll() {
   await Promise.all([loadHome(), allGrid.silent(), $('listView').hidden ? null : listGrid.silent()]);
@@ -490,6 +577,7 @@ addEventListener('touchend', async e => {
 // ---------------------------------------------------------------- start
 (async () => {
   document.querySelectorAll('.hrow').forEach(r => { r.innerHTML = '<div class="skc"></div>'.repeat(3); });
+  checkManage();
   await loadHome();
   document.querySelectorAll('.hrow .skc').forEach(n => n.remove());
   await allGrid.more();
