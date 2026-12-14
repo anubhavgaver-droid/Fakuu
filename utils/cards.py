@@ -20,7 +20,7 @@ from utils import state
 log = logging.getLogger("cards")
 
 # every command the bot understands (used to keep commands away from the search / relay handlers)
-ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton", "index", "addstory", "probe"]
+ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton", "index", "addstory", "probe", "apify", "platform", "pratilipi"]
 
 
 CAPTION_LIMIT = 1000   # Telegram allows 1024 characters under a photo
@@ -54,6 +54,8 @@ def build_story_caption(story: dict, expandable: bool = True) -> str:
         ("🎭", "Genre", story.get("genre") or "N/A"),
         ("📌", "Status", story.get("status") or "N/A"),
     ]
+    if story.get("platform") == "pratilipi":
+        rows.append(("📻", "Platform", "Pratilipi FM"))
     body = "\n".join(f"{ico} {label}: <b>{e(str(val))}</b>" for ico, label, val in rows)
 
     text = f"{head}\n\n{body}"
@@ -178,6 +180,8 @@ def build_rich_html(story: dict) -> str:
         ("🎭 Genre", story.get("genre") or "N/A"),
         ("📌 Status", story.get("status") or "N/A"),
     ]
+    if story.get("platform") == "pratilipi":
+        rows.append(("📻 Platform", "Pratilipi FM"))
     table = "".join(f"<tr><td>{label}</td><td><b>{e(str(val))}</b></td></tr>" for label, val in rows)
 
     parts = []

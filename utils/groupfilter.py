@@ -69,14 +69,17 @@ def invalidate_titles():
     _cache["at"] = 0.0
 
 
-async def scored_titles(text: str, threshold: float = 0.6, limit: int = 12) -> list[tuple[str, float]]:
+async def scored_titles(text: str, threshold: float = 0.6, limit: int = 12,
+                        platforms: list[str] | None = None) -> list[tuple[str, float]]:
     """Known stories (titles + names people typed before) that match the text -> [(key, score)], best first."""
     q = to_english(text.strip())
     if len(q) < 2:
         return []
     qw = set(re.findall(r"[a-z0-9]+", q.lower()))
     best: dict[str, float] = {}
-    for key, name in await _titles():
+    for key, name, plat in await _titles():
+        if platforms and plat not in platforms:
+            continue
         tw = set(re.findall(r"[a-z0-9]+", name.lower()))
         # quick reject: no word in common (typos are allowed through a loose first-letters check)
         if qw and tw and not (qw & tw) and not any(a[:3] == b[:3] for a in qw for b in tw):
@@ -87,9 +90,9 @@ async def scored_titles(text: str, threshold: float = 0.6, limit: int = 12) -> l
     return sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]
 
 
-async def known_story_key(text: str, threshold: float = 0.8) -> str | None:
+async def known_story_key(text: str, threshold: float = 0.8, platforms: list[str] | None = None) -> str | None:
     """Key of an already-known story whose title (or typed name) matches the text (typo tolerant)."""
-    top = await scored_titles(text, threshold, 1)
+    top = await scored_titles(text, threshold, 1, platforms)
     return top[0][0] if top else None
 
 

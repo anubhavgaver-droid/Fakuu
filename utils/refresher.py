@@ -2,7 +2,8 @@ import asyncio
 import logging
 
 from database.mongo import get_due_stories, apply_refresh
-from utils.pocketfm import refresh_story
+from utils.pocketfm import refresh_story as refresh_pocket
+from utils.pratilipi import refresh_story as refresh_pratilipi
 
 log = logging.getLogger("refresher")
 
@@ -17,7 +18,7 @@ async def refresh_loop():
             due = await get_due_stories(5)
             for st in due:
                 try:
-                    new = await refresh_story(st)
+                    new = await (refresh_pratilipi(st) if st.get("platform") == "pratilipi" else refresh_pocket(st))
                     fields = await apply_refresh(st, new)
                     if fields and fields.get("total_episodes") and fields["total_episodes"] != st.get("total_episodes"):
                         log.info("Updated %s: %s -> %s episodes", st.get("title"), st.get("total_episodes"), fields["total_episodes"])

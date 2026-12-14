@@ -166,6 +166,7 @@ async def _serper_search(session, q: str) -> str | None:
         return None
 
 
+EXTRA_LOOKUP = None   # async callable(q) -> [show urls]; paid last resort (utils/apify.py), used only when nothing else matched
 CACHE_LOOKUP = None   # async callable(url) -> stored story (set by utils/suggest.py): known shows need no web request
 
 
@@ -750,6 +751,14 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
         )
         return u, story, sc
 
+    async def ingest(batch: list[str]):
+        for u, story, sc in await asyncio.gather(*(verify(u) for u in batch)):
+            if story and sc >= min_score:
+                for k in ("match_title", "match_text"):
+                    story.pop(k, None)
+                story["score"] = round(sc, 3)
+                found[u] = (sc, story)
+
     done = False
     for sub in dict.fromkeys(sub_queries):
         async with aclosing(_engine_results(session, sub)) as results:
@@ -760,12 +769,7 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
                 slugless = [u for u in urls if not slug_of(u) and u not in checked][:3]
                 batch = (with_slug + slugless)[: max(0, 16 - len(checked))]
                 checked.update(batch)
-                for u, story, sc in await asyncio.gather(*(verify(u) for u in batch)):
-                    if story and sc >= min_score:
-                        for k in ("match_title", "match_text"):
-                            story.pop(k, None)
-                        story["score"] = round(sc, 3)
-                        found[u] = (sc, story)
+                await ingest(batch)
                 good = sum(1 for sc, _ in found.values() if sc >= 0.6)
                 exact = any(sc >= 0.9 for sc, _ in found.values())
                 LAST_DIAG.append(f"{name}: {len(batch)} checked, {good} good so far")
@@ -774,6 +778,14 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
                     break
         if done:
             break
+
+    if EXTRA_LOOKUP is not None and not any(sc >= 0.6 for sc, _ in found.values()):
+        try:                                          # paid last resort: only when nothing good was found
+            extra = [u for u in await EXTRA_LOOKUP(q) if u not in checked][:10]
+            checked.update(extra)
+            await ingest(extra)
+        except Exception as e:
+            LAST_DIAG.append(f"last resort failed ({type(e).__name__})")
 
     ranked = sorted(found.values(), key=lambda t: (round(t[0] * 20) / 20, t[1].get("plays_n", 0.0)), reverse=True)
     if not ranked:

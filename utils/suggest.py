@@ -16,6 +16,8 @@ from utils.groupfilter import scored_titles, invalidate_titles
 from utils import pocketfm as P
 from utils import jobs
 from utils.pocketfm import search_candidates, complete_story, INDIC_RE, LAST_DIAG
+from utils import pratilipi
+from utils.platforms import story_platform, TAGS
 from utils.cards import send_story_card
 
 log = logging.getLogger("suggest")
@@ -34,10 +36,11 @@ def _remember(key: str, story: dict, alias: str):
         PICK_CACHE.popitem(last=False)
 
 
-def label(story: dict) -> str:
-    title = (story.get("title") or "Story")[:52]
+def label(story: dict, show_platform: bool = False) -> str:
+    title = (story.get("title") or "Story")[:46]
     lang = story.get("language")
-    return f"{title} ({lang})" if lang else title
+    text = f"{title} ({lang})" if lang else title
+    return f"{text} · {TAGS.get(story_platform(story), '')}" if show_platform else text
 
 
 P.CACHE_LOOKUP = get_story_by_url          # shows we already stored need no web request while checking candidates
@@ -53,28 +56,48 @@ def _rank(cands: list[dict], wants_hindi: bool) -> list[dict]:
     return cands[:MAX_BUTTONS]
 
 
-async def suggest(query: str, min_score: float = 0.5, web: bool = True) -> list[dict]:
+async def _web(query: str, platforms: list[str], min_score: float) -> list[dict]:
+    jobs_ = []
+    if "pocketfm" in platforms:
+        jobs_.append(search_candidates(query, min_score=min_score, limit=MAX_BUTTONS + 2))
+    if "pratilipi" in platforms:
+        jobs_.append(pratilipi.search_candidates(query, min_score=min_score, limit=MAX_BUTTONS + 2))
+    out = []
+    for res in await asyncio.gather(*jobs_, return_exceptions=True):   # one platform failing never hides the other
+        if isinstance(res, Exception):
+            log.warning("platform search failed: %r", res)
+            LAST_DIAG.append(f"search failed ({type(res).__name__})")
+        else:
+            out.extend(res)
+    return out
+
+
+async def suggest(query: str, min_score: float = 0.5, web: bool = True,
+                  platforms: list[str] | None = None) -> list[dict]:
     """-> [{'key','title','language','score','story'}] best first.
 
+    Only the given platforms are searched (a group enables the ones it wants -> less load).
     1. what we already know is answered at once (no web at all) when it is enough:
        two or more good matches (a list), or one exact match (the card);
     2. otherwise the web is searched (engines in parallel, stops at 2 good matches);
     3. after an instant answer, other language versions are looked up quietly in the background for next time."""
+    platforms = platforms or ["pocketfm"]
     wants_hindi = bool(INDIC_RE.search(query))
-    scored = await scored_titles(query, min_score, MAX_BUTTONS + 2)
+    scored = await scored_titles(query, min_score, MAX_BUTTONS + 2, platforms)
     docs = await asyncio.gather(*(get_story_by_key(k) for k, _ in scored))
-    local = {k: {"key": k, "story": d, "score": sc, "web": False} for (k, sc), d in zip(scored, docs) if d}
+    local = {k: {"key": k, "story": d, "score": sc, "web": False}
+             for (k, sc), d in zip(scored, docs) if d and story_platform(d) in platforms}
 
     good = [c for c in local.values() if c["score"] >= 0.6]
     exact = [c for c in local.values() if c["score"] >= 0.9]
     if len(good) >= 2 or (exact and len(good) == 1):
-        if web:
+        if web and "pocketfm" in platforms:
             schedule_discovery(query)
         return _rank(list(local.values()), wants_hindi)
 
     out = dict(local)
     if web:
-        for st in await search_candidates(query, min_score=min_score, limit=MAX_BUTTONS + 2):
+        for st in await _web(query, platforms, min_score):
             key = key_for(st)
             if key not in out:
                 out[key] = {"key": key, "story": st, "score": st.get("score", 0.5), "web": True}
@@ -142,22 +165,22 @@ def list_message(query: str) -> str:
     return f"🔎 **{shown}**\n\n📚 Choose your story to get started 👇"
 
 
-def list_markup(cands: list[dict], alias: str) -> InlineKeyboardMarkup:
+def list_markup(cands: list[dict], alias: str, show_platform: bool = False) -> InlineKeyboardMarkup:
     rows = []
     for c in cands:
         _remember(c["key"], c["story"], alias)
-        rows.append([btn(label(c["story"]), callback_data=f"pk:{c['key']}")])
+        rows.append([btn(label(c["story"], show_platform), callback_data=f"pk:{c['key']}")])
     return InlineKeyboardMarkup(rows)
 
 
 async def present(client: Client, message: Message, query: str, cands: list[dict], *,
-                  is_owner_pm: bool = False, delete_after: int = 0):
+                  is_owner_pm: bool = False, delete_after: int = 0, show_platform: bool = False):
     """Send the card (clear winner) or the suggestion list. Returns (kind, sent_message_or_None, story_or_None)."""
     if is_clear_winner(cands):
         story = await materialize(cands[0], query)
         card = await send_story_card(client, message.chat.id, story, is_admin=is_owner_pm, reply_to=message)
         return "card", card, story
-    sent = await message.reply_text(list_message(query), reply_markup=list_markup(cands, query))
+    sent = await message.reply_text(list_message(query), reply_markup=list_markup(cands, query, show_platform))
     return "list", sent, None
 
 
