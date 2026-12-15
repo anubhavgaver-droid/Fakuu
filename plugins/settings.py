@@ -272,7 +272,7 @@ async def platform_cmd(client: Client, message: Message):
     if arg in choices:
         await set_bot_setting("pm_platforms", choices[arg])
     from database.mongo import get_bot_setting
-    cur = await get_bot_setting("pm_platforms", None) or ["pocketfm"]
+    cur = await get_bot_setting("pm_platforms", None) or ["pocketfm", "pratilipi"]
     await message.reply_text(
         "📻 **Platforms for your private searches:** " + ", ".join(NAMES[p] for p in cur) +
         "\n\n/platform pocketfm\n/platform pratilipi\n/platform both\n\n"

@@ -26,7 +26,7 @@ from utils.autodelete import schedule_delete
 from utils.reactions import random_reaction
 from utils.suggest import suggest, present
 from utils import jobs
-from utils.platforms import link_platform, enabled_platforms
+from utils.platforms import link_platform, enabled_platforms, extract_hint
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -158,7 +158,14 @@ async def handle_text(client: Client, message: Message):
         status = await message.reply_text(f"🔍 Searching **{shown}** ...")
 
         lp = link_platform(text)                       # a pasted link decides the platform by itself
-        platforms = [lp] if lp else (await get_bot_setting("pm_platforms", None) or ["pocketfm"])
+        hint, clean = extract_hint(text)               # ...and so does a platform named in the text ("... pratilipi fm story")
+        if hint and not lp:
+            if not clean:
+                await status.edit_text("Type the story name too, for example: My Story Name pratilipi fm")
+                return
+            text = clean
+        # the owner's private chat searches BOTH platforms unless /platform says otherwise
+        platforms = [lp] if lp else ([hint] if hint else (await get_bot_setting("pm_platforms", None) or ["pocketfm", "pratilipi"]))
         cands = await suggest(text, min_score=0.5, platforms=platforms)
         if not cands:
             msg = (
@@ -166,6 +173,8 @@ async def handle_text(client: Client, message: Message):
                 "Please type the full, correct name or send the story link.\n"
                 "Or add it by hand: /addstory Name | episodes | language"
             )
+            from utils.platforms import NAMES
+            msg += "\n\nSearched on: " + ", ".join(NAMES[p] for p in platforms)
             if LAST_DIAG:
                 msg += "\n\n[owner debug]\n" + "\n".join(LAST_DIAG[-14:])
             await status.edit_text(msg)
@@ -219,6 +228,13 @@ async def handle_group_text(client: Client, message: Message):
     user_id = message.from_user.id
     link_plat = link_platform(text)
     is_link = link_plat is not None
+    hint = None
+    if not is_link:
+        hint, clean = extract_hint(text)          # "My possessive saiyaan pratilipi fm story" -> Pratilipi FM, "My possessive saiyaan"
+        if hint:
+            if not clean:
+                return
+            text = clean
 
     # --- cheap checks first (no database, no web) ---
     if not is_link and (len(text) < 3 or len(text) > 60 or "\n" in text):
@@ -236,10 +252,11 @@ async def handle_group_text(client: Client, message: Message):
     if not settings["enabled"]:
         return
     platforms = enabled_platforms(settings)               # this group's platforms only -> less load
-    if not platforms or (link_plat and link_plat not in platforms):
-        return
-    if link_plat:
-        platforms = [link_plat]
+    wanted = link_plat or hint
+    if not platforms or (wanted and wanted not in platforms):
+        return                                    # that platform is switched off in this group
+    if wanted:
+        platforms = [wanted]
 
     # --- decide: is this really a story search? ---
     known_key = None if is_link else await known_story_key(text, platforms=platforms)   # instant: a title we already know
@@ -247,7 +264,7 @@ async def handle_group_text(client: Client, message: Message):
         mode = "known"
     elif is_link:
         mode = "link"
-    elif looks_like_story_query(text, replied_to_other) and group_search_allowed(chat_id):
+    elif (hint or looks_like_story_query(text, replied_to_other)) and group_search_allowed(chat_id):   # naming a platform = clear intent
         mode = "unknown"       # looks like a title we haven't seen: verify silently on the web
     else:
         return                 # normal chat -> the bot stays completely quiet
