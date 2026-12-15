@@ -5,6 +5,7 @@ import html
 import logging
 import os
 import re
+import time
 from difflib import SequenceMatcher
 from urllib.parse import quote, unquote, urlparse, parse_qs
 
@@ -64,7 +65,8 @@ def shared_session():
     return _SESSION
 
 
-JINA_SEM = asyncio.Semaphore(3)      # the free Jina reader is rate limited -> at most 3 requests at once
+JINA_SEM = asyncio.Semaphore(2)      # the free Jina reader is rate limited -> at most 2 requests at once
+_JINA_COOL = {"until": 0.0}         # after HTTP 429 the reader is left alone for a while
 
 
 def _clean_ddg_href(href: str) -> str:
@@ -134,11 +136,17 @@ def _best_url(urls: list[str], q: str) -> str | None:
 
 async def _get(session, url: str, label: str = "", timeout: int = 10, headers: dict | None = None) -> str | None:
     label = label or url[:50]
+    is_jina = url.startswith(JINA)
+    if is_jina and time.time() < _JINA_COOL["until"]:          # rate limited a moment ago: don't hammer it
+        LAST_DIAG.append(f"{label}: skipped (reader cooling down)")
+        return None
     try:
         async with session.get(url, allow_redirects=True, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
             body = await resp.text() if resp.status == 200 else None
             log.info("GET %s -> %s (%s bytes)", url[:110], resp.status, len(body or ""))
             LAST_DIAG.append(f"{label}: HTTP {resp.status}")
+            if is_jina and resp.status == 429:
+                _JINA_COOL["until"] = time.time() + 60
             return body
     except Exception as e:
         log.warning("GET %s failed: %r", url[:110], e)

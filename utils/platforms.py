@@ -25,3 +25,23 @@ def enabled_platforms(settings: dict) -> list[str]:
     if settings.get("pf_pratilipi", False):
         out.append("pratilipi")
     return out
+
+
+_HINT = re.compile(r"\b(pratilipi\s*fm|pratilipifm|pratilipi|pocket\s*fm|pocketfm)\b", re.I)
+_FILLER = {"story", "stories", "audio", "series", "on", "from", "in", "ki", "ka", "ke", "par", "pe", "me", "mein",
+           "fm", "novel", "search", "ka", "ki", "wali", "wala", "se"}
+
+
+def extract_hint(text: str) -> tuple[str | None, str]:
+    """'My possessive saiyaan pratilipi fm story' -> ('pratilipi', 'My possessive saiyaan').
+    A platform named in the text decides the platform and is removed from the story name."""
+    m = _HINT.search(text or "")
+    if not m:
+        return None, (text or "").strip()
+    platform = "pratilipi" if m.group(1).lower().startswith("pratilipi") else "pocketfm"
+    words = (text[: m.start()] + " " + text[m.end():]).split()
+    while words and words[0].lower().strip(".,:;-") in _FILLER:
+        words.pop(0)
+    while words and words[-1].lower().strip(".,:;-") in _FILLER:
+        words.pop()
+    return platform, " ".join(words).strip()
