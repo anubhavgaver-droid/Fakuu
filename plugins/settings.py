@@ -12,7 +12,7 @@ from database.mongo import (
 from utils.buttons import btn
 from utils.perms import can_manage
 from utils.cards import rich_enabled, invalidate_rich_flag, profile_name
-from utils import showindex, apiprobe, apify, pratilipi
+from utils import showindex, apiprobe, apify, pratilipi, shortlinks
 from utils.platforms import NAMES
 
 log = logging.getLogger("settings")
@@ -307,3 +307,29 @@ async def pratilipi_cmd(client: Client, message: Message):
     cands = await pratilipi.search_candidates(arg, min_score=0.4, limit=6)
     lines = [f"• {c['title']} ({c.get('language') or '?'}) score {c['score']:.2f}" for c in cands]
     await wait.edit_text(f"Results for **{arg}**:\n" + ("\n".join(lines) or "nothing") + "\n\n" + "\n".join(P.LAST_DIAG[-8:]))
+
+
+@Client.on_message(filters.command("link"))
+async def link_cmd(client: Client, message: Message):
+    """Owner: shows what happens to a pasted link - where it leads and what the bot could read from it."""
+    if not message.from_user or not _is_owner(message.from_user.id):
+        return
+    arg = " ".join(message.command[1:]).strip()
+    if not arg:
+        await message.reply_text("Usage: /link <a link copied from the app>")
+        return
+    from utils import pocketfm as P
+    P.LAST_DIAG.clear()
+    wait = await message.reply_text("🔎 Following the link...")
+    session = P.shared_session()
+    lines = []
+    for short in shortlinks.short_links_in(arg) or [arg.split()[0]]:
+        info = await shortlinks.inspect(session, short)
+        for final, status, body in info["pages"]:
+            title = P._og(body[:200000], "og:title") or "—"
+            lines.append(f"• HTTP {status} -> {final[:80]}\n   title: {title[:70]}")
+        pocket = P._first_show_url(shortlinks.all_text(info))
+        prat = [u for t in shortlinks.all_text(info) for u in pratilipi.urls_in(t)][:3]
+        lines.append(f"Pocket FM story found: {pocket or 'no'}")
+        lines.append(f"Pratilipi FM addresses found: {', '.join(prat) or 'no'}")
+    await wait.edit_text("\n".join(lines)[:3800], disable_web_page_preview=True)

@@ -26,7 +26,7 @@ from utils.autodelete import schedule_delete
 from utils.reactions import random_reaction
 from utils.suggest import suggest, present
 from utils import jobs
-from utils.platforms import link_platform, enabled_platforms, extract_hint
+from utils.platforms import link_platform, enabled_platforms, extract_hint, NAMES
 from utils.groupfilter import looks_like_story_query, known_story_key, group_search_allowed, invalidate_titles
 
 log = logging.getLogger("search")
@@ -165,7 +165,12 @@ async def handle_text(client: Client, message: Message):
                 return
             text = clean
         # the owner's private chat searches BOTH platforms unless /platform says otherwise
-        platforms = [lp] if lp else ([hint] if hint else (await get_bot_setting("pm_platforms", None) or ["pocketfm", "pratilipi"]))
+        if lp in NAMES:
+            platforms = [lp]
+        elif lp == "short":                            # an app short link: both platforms try to open it
+            platforms = ["pocketfm", "pratilipi"]
+        else:
+            platforms = [hint] if hint else (await get_bot_setting("pm_platforms", None) or ["pocketfm", "pratilipi"])
         cands = await suggest(text, min_score=0.5, platforms=platforms)
         if not cands:
             msg = (
@@ -252,7 +257,7 @@ async def handle_group_text(client: Client, message: Message):
     if not settings["enabled"]:
         return
     platforms = enabled_platforms(settings)               # this group's platforms only -> less load
-    wanted = link_plat or hint
+    wanted = link_plat if link_plat in NAMES else hint      # a "short" link may belong to any enabled platform
     if not platforms or (wanted and wanted not in platforms):
         return                                    # that platform is switched off in this group
     if wanted:
