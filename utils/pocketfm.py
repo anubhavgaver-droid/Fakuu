@@ -709,15 +709,21 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
     variants = [q] if q == q_orig else [q, q_orig]
     session = shared_session()
 
-    direct = _first_show_url([q_orig])
-    if direct:                                        # a pasted link is exact: no guessing
-        story = await _fetch_show(session, direct, q)
-        if not story:
-            return []
-        for k in ("match_title", "match_text"):
-            story.pop(k, None)
-        story["score"] = 1.0
-        return [story]
+    is_url = bool(re.match(r"https?://", q_orig)) or "app.link/" in q_orig or "onelink.me/" in q_orig
+    if is_url or _first_show_url([q_orig]):
+        from utils import shortlinks                  # story link / episode link / app short link
+        direct = await shortlinks.pocket_show_url(session, q_orig)
+        if direct:                                    # a pasted link is exact: no guessing
+            story = await _fetch_show(session, direct, q)
+            if not story:
+                return []
+            for k in ("match_title", "match_text"):
+                story.pop(k, None)
+            story["score"] = 1.0
+            return [story]
+        if is_url:
+            LAST_DIAG.append("this link is not a Pocket FM story")
+            return []                                 # a link is never searched as if it were a name
 
     words = _words(q)
     sub_queries = [q]

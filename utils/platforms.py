@@ -10,12 +10,19 @@ def story_platform(story: dict) -> str:
     return story.get("platform") or "pocketfm"          # records saved before Pratilipi existed are Pocket FM
 
 
+_POCKET_OTHER = re.compile(r"pocketfm\.com/episode/|pocketfm[a-z0-9.-]*\.(?:app\.link|onelink\.me)/|pfm\.link/", re.I)
+_ANY_SHORT = re.compile(r"(?:app\.link|onelink\.me|bnc\.lt|page\.link)/\S", re.I)
+
+
 def link_platform(text: str) -> str | None:
-    """Which platform does a pasted link belong to (None = no story link in the text)."""
-    if _POCKET_LINK.search(text or ""):
+    """Which platform does a pasted link belong to?  'pocketfm' | 'pratilipi' | 'short' (an app short link whose
+    platform is only known after opening it) | None (no link in the text)."""
+    if _POCKET_LINK.search(text or "") or _POCKET_OTHER.search(text or ""):
         return "pocketfm"
     from utils import pratilipi          # imported here: pratilipi needs pocketfm, not the other way round
-    return "pratilipi" if pratilipi.urls_in(text) else None
+    if pratilipi.urls_in(text):
+        return "pratilipi"
+    return "short" if _ANY_SHORT.search(text or "") else None
 
 
 def enabled_platforms(settings: dict) -> list[str]:

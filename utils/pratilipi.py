@@ -20,16 +20,23 @@ from utils import pocketfm as P
 log = logging.getLogger("pratilipi")
 
 HOSTS = [h.strip().lower() for h in
-         os.environ.get("PRATILIPI_HOSTS", "fm.pratilipi.com,pratilipifm.com,www.pratilipifm.com").split(",") if h.strip()]
-URL_RE = re.compile(r"https?://(?:[a-z0-9-]+\.)*pratilipi(?:fm)?\.com/[^\s\"'<>)\]\\]+", re.I)
+         os.environ.get("PRATILIPI_HOSTS", "pratilipifm.com,www.pratilipifm.com,fm.pratilipi.com,pratilipi.com").split(",") if h.strip()]
+URL_RE = re.compile(
+    r"https?://(?:[a-z0-9-]+\.)*(?:pratilipi(?:fm)?\.(?:com|app\.link)|pratilipi[a-z0-9-]*\.onelink\.me)/[^\s\"'<>)\]\\]+", re.I)
 JUNK = re.compile(r"/(?:terms|privacy|about|login|signup|search|contact|help|download|blog|careers|sitemap|robots|policy)(?:[/?]|$)", re.I)
 
 
 # ---------------------------------------------------------------- links
 def is_story_url(u: str) -> bool:
+    """Any address on a Pratilipi host (the app's short links included). Whether it really is the wanted story is checked later
+    by comparing the page title with what was typed."""
     p = urlparse(u)
     host = p.netloc.lower()
-    if not any(host == h or host.endswith("." + h) for h in HOSTS):
+    if "pratilipi" not in host:
+        return False
+    if re.match(r"(?:cdn|static|img|image|images|assets|media|files|api)\d*\.", host):     # picture / file servers
+        return False
+    if re.search(r"\.(?:jpe?g|png|webp|gif|svg|ico|css|js|mjs|woff2?|ttf|map|mp3|mp4|json|xml|txt)$", p.path, re.I):
         return False
     parts = [x for x in p.path.split("/") if x]
     return len(parts) >= 1 and not JUNK.search(p.path + "/")
@@ -132,15 +139,36 @@ def parse_page(page: str, url: str, q: str = "") -> dict | None:
     }
 
 
+async def resolve_link(session, url: str):
+    """Short link (xxx.app.link) -> (real story address, None), or (short link, preview page) when the real address is not
+    inside it. Normal links are returned unchanged."""
+    host = urlparse(url).netloc.lower()
+    if not (host.endswith("app.link") or host.endswith("onelink.me")):
+        return url, None
+    from utils import shortlinks
+    info = await shortlinks.inspect(session, url)
+    for text in shortlinks.all_text(info):
+        for u in urls_in(text):
+            h = urlparse(u).netloc.lower()
+            if u != url and not (h.endswith("app.link") or h.endswith("onelink.me")):
+                return u, None
+    for _final, status, body in info["pages"]:        # the preview page carries the shared story's title / image
+        if status == 200 and "og:title" in body[:200000]:
+            return url, body
+    return url, None
+
+
 async def fetch_story(session, url: str, q: str = "") -> dict | None:
-    page = await P._get(session, url, label="pratilipi-page", timeout=15)
-    story = await asyncio.to_thread(parse_page, page, url, q) if page else None
+    story_url, page = await resolve_link(session, url)
+    if page is None:
+        page = await P._get(session, story_url, label="pratilipi-page", timeout=15)
+    story = await asyncio.to_thread(parse_page, page, story_url, q) if page else None
     if not story:                                       # blocked or JavaScript-only page -> let Jina render it
-        md = await P._get(session, P.JINA + url, label="pratilipi-via-jina", timeout=40)
+        md = await P._get(session, P.JINA + story_url, label="pratilipi-via-jina", timeout=40)
         if md:
-            story = await asyncio.to_thread(P._parse_markdown, md, url, q)
+            story = await asyncio.to_thread(P._parse_markdown, md, story_url, q)
             if story:
-                story["platform"], story["first_episode_url"] = "pratilipi", url
+                story["platform"], story["first_episode_url"] = "pratilipi", story_url
     return story
 
 
@@ -171,6 +199,15 @@ async def _page_urls(session, name: str, url: str, timeout: int, headers=None, j
             if u not in urls:
                 urls.append(u)
     P.LAST_DIAG.append(f"{name}: {len(urls)} Pratilipi links")
+    if not urls:                                         # tell which websites DID show up (helps to find the real Pratilipi address)
+        counts: dict[str, int] = {}
+        for t in texts[1:60]:
+            m = re.match(r"https?://([a-z0-9.-]+)/", P._normalize(t))
+            if m and not re.search(r"bing|microsoft|duckduckgo|brave|mojeek|yahoo|jina|google|w3\.org", m.group(1)):
+                counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+        if counts:
+            top = sorted(counts.items(), key=lambda kv: -kv[1])[:6]
+            P.LAST_DIAG.append("  sites seen: " + ", ".join(f"{h}×{n}" for h, n in top))
     return urls
 
 
@@ -217,6 +254,9 @@ async def search_candidates(query: str, min_score: float = 0.5, limit: int = 10)
             story.pop(k, None)
         story["score"] = 1.0
         return [story]
+    if re.match(r"https?://", q_orig):                   # some other link: not ours, and never a story name
+        P.LAST_DIAG.append("this link is not a Pratilipi FM story")
+        return []
 
     sem = asyncio.Semaphore(5)
     checked: set[str] = set()

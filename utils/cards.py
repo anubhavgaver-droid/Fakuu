@@ -20,7 +20,7 @@ from utils import state
 log = logging.getLogger("cards")
 
 # every command the bot understands (used to keep commands away from the search / relay handlers)
-ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton", "index", "addstory", "probe", "apify", "platform", "pratilipi"]
+ALL_COMMANDS = ["start", "end", "raw", "allstories", "stories", "viewall", "miniapp", "settings", "richcards", "setbutton", "index", "addstory", "probe", "apify", "platform", "pratilipi", "link"]
 
 
 CAPTION_LIMIT = 1000   # Telegram allows 1024 characters under a photo
